@@ -55,9 +55,126 @@ export interface PlanDto {
   solver_status: string | null;
   objective_value: string | null;
   created_by: string | null;
+  created_by_name?: string | null;
   approved_by: string | null;
+  approved_by_name?: string | null;
   approved_at: string | null;
   created_at: string;
+}
+
+export interface OrderDto {
+  id: string;
+  company_id: string;
+  site_id: string;
+  order_no: string;
+  customer_name: string;
+  order_date: string;
+  requested_due_at: string;
+  priority: number;
+  status: string;
+  row_version: number;
+}
+
+export interface EnrichedPlanAssignmentDto {
+  id: string;
+  plan_id: string;
+  order_id: string;
+  order_no: string;
+  customer_name: string;
+  order_priority: number;
+  requested_due_at: string;
+  order_line_id: string;
+  line_no: number;
+  product_id: string;
+  product_code: string;
+  product_name: string;
+  product_operation_id: string;
+  sequence_no: number;
+  operation_code: string;
+  operation_name: string;
+  machine_id: string;
+  machine_code: string;
+  machine_name: string;
+  machine_type: string;
+  machine_group_code: string | null;
+  assigned_quantity: string;
+  starts_at: string;
+  ends_at: string;
+  duration_minutes: number;
+  setup_minutes: number;
+  tardiness_minutes: number;
+  is_late: boolean;
+  status: string;
+}
+
+export interface PlanMachineRowDto {
+  machine_id: string;
+  machine_code: string;
+  machine_name: string;
+  machine_type: string;
+  machine_group_code: string | null;
+  assignment_count: number;
+  total_processing_minutes: number;
+  total_setup_minutes: number;
+}
+
+export interface PlanKpiSummaryDto {
+  assignment_count: number;
+  order_count: number;
+  machine_count: number;
+  late_orders_count: number;
+  total_tardiness_minutes: number;
+  total_setup_minutes: number;
+  total_processing_minutes: number;
+  makespan_minutes: number;
+}
+
+export interface PlanScheduleDto {
+  plan: PlanDto;
+  site_timezone: string;
+  kpis: PlanKpiSummaryDto;
+  machines: PlanMachineRowDto[];
+  assignments: EnrichedPlanAssignmentDto[];
+  constraints_applied: string[];
+  assumptions_and_warnings: string[];
+}
+
+export interface PlanComparisonKpiDeltaDto {
+  late_orders_delta: number;
+  total_tardiness_minutes_delta: number;
+  total_setup_minutes_delta: number;
+  makespan_minutes_delta: number;
+  assignment_count_delta: number;
+}
+
+export interface PlanComparisonDiffItemDto {
+  order_line_id: string;
+  product_operation_id: string;
+  order_no: string;
+  product_code: string;
+  sequence_no: number;
+  operation_name: string;
+  change_type: "added" | "removed" | "machine_changed" | "time_shifted" | "unchanged";
+  baseline_machine_code: string | null;
+  candidate_machine_code: string | null;
+  baseline_starts_at: string | null;
+  candidate_starts_at: string | null;
+  baseline_ends_at: string | null;
+  candidate_ends_at: string | null;
+  start_delta_minutes: number | null;
+  end_delta_minutes: number | null;
+}
+
+export interface PlanComparisonDto {
+  baseline_plan: PlanDto;
+  candidate_plan: PlanDto;
+  site_timezone: string;
+  baseline_kpis: PlanKpiSummaryDto;
+  candidate_kpis: PlanKpiSummaryDto;
+  kpi_delta: PlanComparisonKpiDeltaDto;
+  changed_count: number;
+  unchanged_count: number;
+  diffs: PlanComparisonDiffItemDto[];
 }
 
 export interface PlanActivationResponseDto {
@@ -809,4 +926,73 @@ export async function triggerDynamicReschedule(
     },
   );
   return parsePilotJsonOrThrow<DynamicRescheduleDto>(response);
+}
+
+export async function fetchOrders(siteId: string, baseUrl = ""): Promise<OrderDto[]> {
+  const query = encodeURIComponent(siteId);
+  const response = await fetch(`${baseUrl}/api/v1/orders?site_id=${query}`, {
+    method: "GET",
+    credentials: "include",
+    headers: { Accept: "application/json" },
+  });
+  return parsePilotJsonOrThrow<OrderDto[]>(response);
+}
+
+export async function fetchPlanSchedule(
+  planId: string,
+  baseUrl = "",
+): Promise<PlanScheduleDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/plans/${encodeURIComponent(planId)}/schedule`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    },
+  );
+  return parsePilotJsonOrThrow<PlanScheduleDto>(response);
+}
+
+export async function fetchPlanComparison(
+  planId: string,
+  baselinePlanId: string | null = null,
+  baseUrl = "",
+): Promise<PlanComparisonDto> {
+  const query = baselinePlanId ? `?baseline_plan_id=${encodeURIComponent(baselinePlanId)}` : "";
+  const response = await fetch(
+    `${baseUrl}/api/v1/plans/${encodeURIComponent(planId)}/compare${query}`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    },
+  );
+  return parsePilotJsonOrThrow<PlanComparisonDto>(response);
+}
+
+export async function restorePlanAsDraft(
+  planId: string,
+  csrfToken: string,
+  baseUrl = "",
+  planName: string | null = null,
+): Promise<PlanDto> {
+  const body = planName && planName.trim().length > 0 ? { plan_name: planName.trim() } : undefined;
+  const response = await fetch(
+    `${baseUrl}/api/v1/plans/${encodeURIComponent(planId)}/restore-draft`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": csrfToken,
+        Accept: "application/json",
+      },
+      body: JSON.stringify(body ?? {}),
+    },
+  );
+  return parsePilotJsonOrThrow<PlanDto>(response);
+}
+
+export function getPlanCsvExportUrl(planId: string, baseUrl = ""): string {
+  return `${baseUrl}/api/v1/plans/${encodeURIComponent(planId)}/export.csv`;
 }

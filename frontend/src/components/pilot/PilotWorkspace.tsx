@@ -38,6 +38,7 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
   const [plans, setPlans] = useState<PlanDto[]>([]);
   const [runs, setRuns] = useState<OptimizationRunDto[]>([]);
   const [activeTab, setActiveTab] = useState<PilotTab>("plans");
+  const [focusedPlanId, setFocusedPlanId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const loadSiteResources = useCallback(
@@ -261,6 +262,8 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
               csrfToken={session.csrfToken}
               onPlansChanged={() => loadSiteResources(selectedSite.id)}
               baseUrl={baseUrl}
+              selectedPlanIdOverride={focusedPlanId}
+              onClearPlanSelectionOverride={() => setFocusedPlanId(null)}
             />
           )}
 
@@ -272,6 +275,10 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
               permissions={session.user.permissions}
               csrfToken={session.csrfToken}
               onRunsChanged={() => loadSiteResources(selectedSite.id)}
+              onOpenPlan={(planId) => {
+                setFocusedPlanId(planId);
+                setActiveTab("plans");
+              }}
               baseUrl={baseUrl}
             />
           )}

@@ -33,6 +33,8 @@ from carpet_planner.planning.schedule import (
     verify_schedule,
 )
 
+VALID_OBJECTIVE_MODES = frozenset({"tardiness_first", "balanced", "makespan_first"})
+
 
 @dataclass(frozen=True)
 class CpSatConfig:
@@ -42,6 +44,7 @@ class CpSatConfig:
     num_workers: int = 8
     use_edd_hint: bool = True
     horizon_buffer_days: int = 7
+    objective_mode: str = "tardiness_first"
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.max_time_seconds) or self.max_time_seconds <= 0:
@@ -50,6 +53,23 @@ class CpSatConfig:
             raise ValueError("num_workers >= 1")
         if self.horizon_buffer_days < 0:
             raise ValueError("horizon_buffer_days must be >= 0")
+        if self.objective_mode not in VALID_OBJECTIVE_MODES:
+            raise ValueError(
+                f"objective_mode must be one of {sorted(VALID_OBJECTIVE_MODES)}"
+            )
+
+
+def _compute_objective_weights(
+    late_priorities: list[int],
+    *,
+    scale: int,
+    objective_mode: str,
+) -> tuple[list[int], int]:
+    if objective_mode == "balanced":
+        return ([10 * priority_weight(p) for p in late_priorities], 1)
+    if objective_mode == "makespan_first":
+        return ([priority_weight(p) for p in late_priorities], scale)
+    return ([scale * priority_weight(p) for p in late_priorities], 1)
 
 
 @dataclass(frozen=True)
@@ -322,6 +342,7 @@ def _solve_stage1_warm_start(
     transition_machines: set[str],
     stage1_time: float,
     num_workers: int,
+    objective_mode: str = "tardiness_first",
 ) -> SchedulePlan | None:
     orders = sorted(dataset.orders, key=lambda o: o.order_no)
     if len(orders) < 6 or stage1_time < 1.0:
@@ -430,7 +451,7 @@ def _solve_stage1_warm_start(
         model.add_circuit(arcs)
 
     late_vars: list[cp_model.IntVar] = []
-    late_weights: list[int] = []
+    late_priorities: list[int] = []
     scale = wall_horizon + 1
     for i, order_obj in enumerate(orders):
         if not used[i]:
@@ -458,12 +479,17 @@ def _solve_stage1_warm_start(
         lv = model.new_int_var(0, late_ub, f"s1_late_{i}")
         model.add(lv >= wall_end[i] - target_due)
         late_vars.append(lv)
-        late_weights.append(scale * priority_weight(order_obj.priority))
+        late_priorities.append(order_obj.priority)
 
+    late_weights, makespan_weight = _compute_objective_weights(
+        late_priorities,
+        scale=scale,
+        objective_mode=objective_mode,
+    )
     makespan_var = model.new_int_var(0, wall_horizon, "s1_ms")
     model.add_max_equality(makespan_var, wall_end)
     model.minimize(
-        cp_model.LinearExpr.weighted_sum([*late_vars, makespan_var], [*late_weights, 1])
+        cp_model.LinearExpr.weighted_sum([*late_vars, makespan_var], [*late_weights, makespan_weight])
     )
 
     order_to_idx = {o.order_no: i for i, o in enumerate(orders)}
@@ -666,6 +692,7 @@ def solve_cpsat(
             transition_machines=transition_machines,
             stage1_time=solver_cfg.max_time_seconds * 0.5,
             num_workers=solver_cfg.num_workers,
+            objective_mode=solver_cfg.objective_mode,
         )
 
     best_hint_plan: SchedulePlan | None = None
@@ -905,7 +932,7 @@ def solve_cpsat(
         ]
 
     late_vars: list[cp_model.IntVar] = []
-    late_weights: list[int] = []
+    late_priorities: list[int] = []
     order_end_vars: list[cp_model.IntVar] = []
     scale = horizon_minutes + 1
     for order_obj in sorted(dataset.orders, key=lambda o: o.order_no):
@@ -918,12 +945,17 @@ def solve_cpsat(
         late_var = model.new_int_var(0, late_ub, f"late_{order_obj.order_no}")
         model.add(late_var >= last_end_var - due_min)
         late_vars.append(late_var)
-        late_weights.append(scale * priority_weight(order_obj.priority))
+        late_priorities.append(order_obj.priority)
 
+    late_weights, makespan_weight = _compute_objective_weights(
+        late_priorities,
+        scale=scale,
+        objective_mode=solver_cfg.objective_mode,
+    )
     makespan_var = model.new_int_var(0, horizon_minutes, "makespan")
     model.add_max_equality(makespan_var, order_end_vars)
     model.minimize(
-        cp_model.LinearExpr.weighted_sum([*late_vars, makespan_var], [*late_weights, 1])
+        cp_model.LinearExpr.weighted_sum([*late_vars, makespan_var], [*late_weights, makespan_weight])
     )
 
     if best_hint_plan is not None and solver_cfg.use_edd_hint:

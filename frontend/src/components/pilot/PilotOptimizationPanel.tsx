@@ -1,9 +1,11 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import {
   cancelOptimizationRun,
   enqueueOptimizationRun,
+  fetchOrders,
   PilotApiError,
   type OptimizationRunDto,
+  type OrderDto,
 } from "../../api/pilotClient";
 import { formatSiteDateTime } from "../../utils/formatters";
 
@@ -15,7 +17,11 @@ export interface PilotOptimizationPanelProps {
   csrfToken: string;
   onRunsChanged: () => Promise<void>;
   baseUrl?: string;
+  onOpenPlan?: (planId: string) => void;
 }
+
+type ObjectiveMode = "tardiness_first" | "balanced" | "makespan_first";
+type OrderScope = "all" | "selected";
 
 export function PilotOptimizationPanel({
   siteId,
@@ -25,11 +31,17 @@ export function PilotOptimizationPanel({
   csrfToken,
   onRunsChanged,
   baseUrl = "",
+  onOpenPlan,
 }: PilotOptimizationPanelProps) {
   const [planName, setPlanName] = useState<string>("Pilot Üretim Planı");
   const [horizonStart, setHorizonStart] = useState<string>("2026-12-14T05:00:00Z");
   const [horizonEnd, setHorizonEnd] = useState<string>("2026-12-21T05:00:00Z");
   const [maxTimeSeconds, setMaxTimeSeconds] = useState<number>(15);
+  const [objectiveMode, setObjectiveMode] = useState<ObjectiveMode>("tardiness_first");
+  const [orderScope, setOrderScope] = useState<OrderScope>("all");
+  const [orders, setOrders] = useState<OrderDto[]>([]);
+  const [loadingOrders, setLoadingOrders] = useState<boolean>(false);
+  const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
   const [includeDowntime, setIncludeDowntime] = useState<boolean>(true);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [busyRunId, setBusyRunId] = useState<string | null>(null);
@@ -39,8 +51,43 @@ export function PilotOptimizationPanel({
 
   const canCreate = permissions.includes("plans:create");
 
+  useEffect(() => {
+    setOrders([]);
+    setSelectedOrderIds([]);
+    setOrderScope("all");
+  }, [siteId]);
+
+  const handleOrderScopeChange = async (nextScope: OrderScope) => {
+    setOrderScope(nextScope);
+    if (nextScope !== "selected" || orders.length > 0) {
+      return;
+    }
+    setLoadingOrders(true);
+    setErrorMsg(null);
+    try {
+      const loaded = await fetchOrders(siteId, baseUrl);
+      const schedulable = loaded.filter((o) => o.status === "open" || o.status === "in_progress");
+      setOrders(schedulable);
+      setSelectedOrderIds(schedulable.map((o) => o.id));
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Sipariş listesi alınamadı.");
+    } finally {
+      setLoadingOrders(false);
+    }
+  };
+
+  const toggleOrderSelection = (orderId: string) => {
+    setSelectedOrderIds((prev) =>
+      prev.includes(orderId) ? prev.filter((id) => id !== orderId) : [...prev, orderId],
+    );
+  };
+
   const handleEnqueue = async (e: FormEvent) => {
     e.preventDefault();
+    if (orderScope === "selected" && selectedOrderIds.length === 0) {
+      setErrorMsg("Seçili sipariş kapsamı için en az bir sipariş işaretleyin.");
+      return;
+    }
     setSubmitting(true);
     setErrorMsg(null);
     setIssues([]);
@@ -52,8 +99,10 @@ export function PilotOptimizationPanel({
           plan_name: planName.trim(),
           horizon_start: horizonStart.trim(),
           horizon_end: horizonEnd.trim(),
+          order_ids: orderScope === "selected" ? selectedOrderIds : undefined,
           max_time_seconds: maxTimeSeconds,
           include_downtime: includeDowntime,
+          objective_config: { objective_mode: objectiveMode },
         },
         csrfToken,
         baseUrl,
@@ -137,7 +186,59 @@ export function PilotOptimizationPanel({
                 disabled={submitting}
               />
             </div>
+            <div className="pilot-field">
+              <label htmlFor="opt-objective-mode">Hedef Önceliği</label>
+              <select
+                id="opt-objective-mode"
+                value={objectiveMode}
+                onChange={(e) => setObjectiveMode(e.target.value as ObjectiveMode)}
+                disabled={submitting}
+              >
+                <option value="tardiness_first">Önce Teslim Gecikmesi (Varsayılan)</option>
+                <option value="balanced">Dengeli (Gecikme + Makespan)</option>
+                <option value="makespan_first">Önce Toplam Süre (Makespan)</option>
+              </select>
+            </div>
+            <div className="pilot-field">
+              <label htmlFor="opt-order-scope">Sipariş Kapsamı</label>
+              <select
+                id="opt-order-scope"
+                value={orderScope}
+                onChange={(e) => void handleOrderScopeChange(e.target.value as OrderScope)}
+                disabled={submitting}
+              >
+                <option value="all">Tüm Açık Siparişler</option>
+                <option value="selected">Seçili Siparişler</option>
+              </select>
+            </div>
           </div>
+
+          {orderScope === "selected" && (
+            <div className="pilot-order-scope">
+              <strong>Sipariş Seçimi ({selectedOrderIds.length} seçili)</strong>
+              {loadingOrders && <p className="muted">Siparişler yükleniyor...</p>}
+              {!loadingOrders && orders.length === 0 && (
+                <p className="muted">Bu tesiste açık veya işlemde sipariş bulunamadı.</p>
+              )}
+              {!loadingOrders && orders.length > 0 && (
+                <div className="pilot-order-checklist">
+                  {orders.map((order) => (
+                    <label key={order.id} className="pilot-checkbox">
+                      <input
+                        type="checkbox"
+                        checked={selectedOrderIds.includes(order.id)}
+                        onChange={() => toggleOrderSelection(order.id)}
+                        disabled={submitting}
+                      />
+                      <span>
+                        {order.order_no} — {order.customer_name} (Öncelik {order.priority})
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           <label className="pilot-checkbox">
             <input
@@ -195,10 +296,10 @@ export function PilotOptimizationPanel({
                 <th>Durum</th>
                 <th>Plan Adı</th>
                 <th>Çözücü</th>
-                <th>Amaç</th>
+                <th>Amaç / Gap</th>
                 <th>Süre (sn)</th>
                 <th>Oluşturuldu ({siteTimezone})</th>
-                <th>Taslak Plan ID</th>
+                <th>Taslak Plan</th>
                 <th>İşlem</th>
               </tr>
             </thead>
@@ -223,10 +324,29 @@ export function PilotOptimizationPanel({
                     </td>
                     <td>{String(run.parameters.plan_name ?? "—")}</td>
                     <td>{run.solver_name}</td>
-                    <td>{run.objective_value ?? "—"}</td>
+                    <td>
+                      {run.objective_value ?? "—"}
+                      {run.gap_percent ? ` (Gap %${run.gap_percent})` : ""}
+                    </td>
                     <td>{run.runtime_seconds ?? "—"}</td>
                     <td>{formatSiteDateTime(run.created_at, siteTimezone)}</td>
-                    <td>{run.plan_id ?? "—"}</td>
+                    <td>
+                      {run.plan_id ? (
+                        onOpenPlan ? (
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={() => onOpenPlan(run.plan_id!)}
+                          >
+                            Planı Aç ({run.plan_id})
+                          </button>
+                        ) : (
+                          run.plan_id
+                        )
+                      ) : (
+                        "—"
+                      )}
+                    </td>
                     <td>
                       {canCancel ? (
                         <button

@@ -9,6 +9,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from carpet_planner.optimization.cpsat_scheduler import VALID_OBJECTIVE_MODES
+
 
 class OptimizationRunCreateRequest(BaseModel):
     """Validated input boundary for enqueueing an asynchronous CP-SAT optimization run."""
@@ -35,6 +37,13 @@ class OptimizationRunCreateRequest(BaseModel):
             raise ValueError("horizon_end must include timezone")
         if self.horizon_end <= self.horizon_start:
             raise ValueError("horizon_end must be strictly after horizon_start")
+        objective_mode = self.objective_config.get("objective_mode")
+        if objective_mode is not None and (
+            not isinstance(objective_mode, str) or objective_mode not in VALID_OBJECTIVE_MODES
+        ):
+            raise ValueError(
+                f"objective_config.objective_mode must be one of {sorted(VALID_OBJECTIVE_MODES)}"
+            )
         return self
 
 

@@ -3,7 +3,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   LoginResponseDto,
   OptimizationRunDto,
+  OrderDto,
+  PlanComparisonDto,
   PlanDto,
+  PlanScheduleDto,
   SiteDto,
 } from "../../api/pilotClient";
 import { PilotWorkspace } from "./PilotWorkspace";
@@ -767,5 +770,322 @@ describe("PilotWorkspace", () => {
       expect(screen.getByText(/Ana Plan \(Reschedule\) v1.*Aktif plan değişmedi/)).toBeInTheDocument();
       expect(screen.getByText("L01 -> L02")).toBeInTheDocument();
     });
+  });
+
+  it("renders Pilot Gantt, plan comparison, historical draft restore, and order scope selection", async () => {
+    const activePlan: PlanDto = {
+      id: "plan-active-2",
+      site_id: SITE_A1.id,
+      plan_name: "Ana Üretim Planı",
+      version_no: 2,
+      horizon_start: "2026-12-14T05:00:00Z",
+      horizon_end: "2026-12-16T05:00:00Z",
+      status: "active",
+      row_version: 3,
+      objective_config: { objective_mode: "tardiness_first" },
+      solver_status: "OPTIMAL",
+      objective_value: "500.0",
+      created_by: "u-planner",
+      created_by_name: "Ahmet Planlamacı",
+      approved_by: "u-pm",
+      approved_by_name: "Mehmet Müdür",
+      approved_at: "2026-12-14T04:30:00Z",
+      created_at: "2026-12-14T04:00:00Z",
+    };
+    const draftPlan: PlanDto = {
+      id: "plan-draft-3",
+      site_id: SITE_A1.id,
+      plan_name: "Ana Üretim Planı",
+      version_no: 3,
+      horizon_start: "2026-12-14T05:00:00Z",
+      horizon_end: "2026-12-16T05:00:00Z",
+      status: "draft",
+      row_version: 1,
+      objective_config: { objective_mode: "balanced" },
+      solver_status: "FEASIBLE",
+      objective_value: "420.0",
+      created_by: "u-planner",
+      created_by_name: "Ahmet Planlamacı",
+      approved_by: null,
+      approved_by_name: null,
+      approved_at: null,
+      created_at: "2026-12-14T06:00:00Z",
+    };
+    const supersededPlan: PlanDto = {
+      id: "plan-old-1",
+      site_id: SITE_A1.id,
+      plan_name: "Ana Üretim Planı",
+      version_no: 1,
+      horizon_start: "2026-12-14T05:00:00Z",
+      horizon_end: "2026-12-16T05:00:00Z",
+      status: "superseded",
+      row_version: 4,
+      objective_config: {},
+      solver_status: "OPTIMAL",
+      objective_value: "600.0",
+      created_by: "u-planner",
+      approved_by: "u-pm",
+      approved_by_name: "Mehmet Müdür",
+      approved_at: "2026-12-13T18:00:00Z",
+      created_at: "2026-12-13T17:00:00Z",
+    };
+    let plans: PlanDto[] = [draftPlan, activePlan, supersededPlan];
+
+    const schedulePayload: PlanScheduleDto = {
+      plan: draftPlan,
+      site_timezone: "Europe/Istanbul",
+      kpis: {
+        assignment_count: 1,
+        order_count: 1,
+        machine_count: 1,
+        late_orders_count: 0,
+        total_tardiness_minutes: 0,
+        total_setup_minutes: 15,
+        total_processing_minutes: 165,
+        makespan_minutes: 240,
+      },
+      machines: [
+        {
+          machine_id: "m-l02",
+          machine_code: "L02",
+          machine_name: "Dokuma Tezgah 2",
+          machine_type: "DOKUMA",
+          machine_group_code: "DOKUMA",
+          assignment_count: 1,
+          total_processing_minutes: 165,
+          total_setup_minutes: 15,
+        },
+      ],
+      assignments: [
+        {
+          id: "asgn-1",
+          plan_id: draftPlan.id,
+          order_id: "ord-501",
+          order_no: "SIP-501",
+          customer_name: "Anadolu Halı",
+          order_priority: 2,
+          requested_due_at: "2026-12-14T10:00:00Z",
+          order_line_id: "ol-1",
+          line_no: 1,
+          product_id: "prod-1",
+          product_code: "HALI-50",
+          product_name: "Yün Halı",
+          product_operation_id: "po-1",
+          sequence_no: 1,
+          operation_code: "WEAVE",
+          operation_name: "Dokuma",
+          machine_id: "m-l02",
+          machine_code: "L02",
+          machine_name: "Dokuma Tezgah 2",
+          machine_type: "DOKUMA",
+          machine_group_code: "DOKUMA",
+          assigned_quantity: "100.0000",
+          starts_at: "2026-12-14T06:00:00Z",
+          ends_at: "2026-12-14T09:00:00Z",
+          duration_minutes: 180,
+          setup_minutes: 15,
+          tardiness_minutes: 0,
+          is_late: false,
+          status: "planned",
+        },
+      ],
+      constraints_applied: ["Vardiya ve çalışma takvimi kuralları uygulandı."],
+      assumptions_and_warnings: ["Bu plan henüz Taslak durumundadır."],
+    };
+
+    const comparePayload: PlanComparisonDto = {
+      baseline_plan: activePlan,
+      candidate_plan: draftPlan,
+      site_timezone: "Europe/Istanbul",
+      baseline_kpis: {
+        assignment_count: 1,
+        order_count: 1,
+        machine_count: 1,
+        late_orders_count: 1,
+        total_tardiness_minutes: 60,
+        total_setup_minutes: 30,
+        total_processing_minutes: 210,
+        makespan_minutes: 360,
+      },
+      candidate_kpis: schedulePayload.kpis,
+      kpi_delta: {
+        late_orders_delta: -1,
+        total_tardiness_minutes_delta: -60,
+        total_setup_minutes_delta: -15,
+        makespan_minutes_delta: -120,
+        assignment_count_delta: 0,
+      },
+      changed_count: 1,
+      unchanged_count: 0,
+      diffs: [
+        {
+          order_line_id: "ol-1",
+          product_operation_id: "po-1",
+          order_no: "SIP-501",
+          product_code: "HALI-50",
+          sequence_no: 1,
+          operation_name: "Dokuma",
+          change_type: "machine_changed",
+          baseline_machine_code: "L01",
+          candidate_machine_code: "L02",
+          baseline_starts_at: "2026-12-14T07:00:00Z",
+          candidate_starts_at: "2026-12-14T06:00:00Z",
+          baseline_ends_at: "2026-12-14T11:00:00Z",
+          candidate_ends_at: "2026-12-14T09:00:00Z",
+          start_delta_minutes: -60,
+          end_delta_minutes: -120,
+        },
+      ],
+    };
+
+    const ordersPayload: OrderDto[] = [
+      {
+        id: "ord-501",
+        company_id: "comp-a",
+        site_id: SITE_A1.id,
+        order_no: "SIP-501",
+        customer_name: "Anadolu Halı",
+        order_date: "2026-12-14",
+        requested_due_at: "2026-12-14T10:00:00Z",
+        priority: 2,
+        status: "open",
+        row_version: 1,
+      },
+    ];
+
+    let restoreCsrf = "";
+    const postedRunBodies: Array<Record<string, unknown>> = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const headers = (init?.headers as Record<string, string> | undefined) ?? {};
+      if (url.endsWith("/api/v1/me")) {
+        return makeJsonResponse({
+          user: {
+            user_id: "u-planner",
+            company_id: "comp-a",
+            email: "planner@a.example",
+            full_name: "Ahmet Planlamacı",
+            role: "planner",
+            site_ids: [SITE_A1.id],
+            permissions: ["sites:read", "plans:read", "plans:create", "orders:read"],
+          },
+          csrf_token: "csrf-p5",
+        });
+      }
+      if (url.endsWith("/api/v1/sites")) {
+        return makeJsonResponse([SITE_A1]);
+      }
+      if (url.endsWith(`/api/v1/plans?site_id=${encodeURIComponent(SITE_A1.id)}`)) {
+        return makeJsonResponse(plans);
+      }
+      if (url.includes("/api/v1/optimization-runs") && (!init?.method || init.method === "GET")) {
+        return makeJsonResponse([]);
+      }
+      if (url.endsWith(`/api/v1/plans/${draftPlan.id}/schedule`)) {
+        return makeJsonResponse(schedulePayload);
+      }
+      if (url.includes(`/api/v1/plans/${draftPlan.id}/compare`)) {
+        return makeJsonResponse(comparePayload);
+      }
+      if (url.endsWith(`/api/v1/plans/${supersededPlan.id}/restore-draft`) && init?.method === "POST") {
+        restoreCsrf = headers["X-CSRF-Token"] ?? "";
+        const restoredDraft: PlanDto = {
+          ...supersededPlan,
+          id: "plan-restored-4",
+          version_no: 4,
+          status: "draft",
+          row_version: 1,
+          approved_by: null,
+          approved_by_name: null,
+          approved_at: null,
+        };
+        plans = [restoredDraft, ...plans];
+        return makeJsonResponse(restoredDraft, 201);
+      }
+      if (url.endsWith(`/api/v1/orders?site_id=${encodeURIComponent(SITE_A1.id)}`)) {
+        return makeJsonResponse(ordersPayload);
+      }
+      if (url.endsWith("/api/v1/optimization-runs") && init?.method === "POST") {
+        postedRunBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+        return makeJsonResponse(
+          {
+            id: "run-scoped-1",
+            plan_id: draftPlan.id,
+            site_id: SITE_A1.id,
+            requested_by: "u-planner",
+            solver_name: "ortools-cpsat",
+            solver_version: "9.11",
+            model_version: "v1",
+            random_seed: null,
+            input_snapshot: {},
+            parameters: { plan_name: "Pilot Üretim Planı" },
+            status: "optimal",
+            runtime_seconds: "0.42",
+            objective_value: "420.0",
+            lower_bound: "420.0",
+            gap_percent: "0.0000",
+            infeasibility_report: null,
+            created_at: "2026-12-16T10:00:00Z",
+            completed_at: "2026-12-16T10:00:01Z",
+          } satisfies OptimizationRunDto,
+          202,
+        );
+      }
+      return makeJsonResponse({ detail: "Unexpected" }, 500);
+    });
+
+    render(<PilotWorkspace />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Taslak")).toBeInTheDocument();
+      expect(screen.getAllByText(/Mehmet Müdür/).length).toBeGreaterThanOrEqual(1);
+    });
+
+    // 1. Open Gantt & Detail view for draft plan
+    const ganttButtons = screen.getAllByRole("button", { name: "Gantt & Detay" });
+    fireEvent.click(ganttButtons[0]);
+    await waitFor(() => {
+      expect(screen.getByLabelText("Pilot Plan Gantt ve Detay Görünümü")).toBeInTheDocument();
+      expect(screen.getByLabelText("Operasyon Detay Paneli")).toBeInTheDocument();
+      expect(screen.getByText(/Vardiya ve çalışma takvimi kuralları uygulandı/)).toBeInTheDocument();
+    });
+
+    // 2. Compare draft plan against active plan
+    const compareButtons = screen.getAllByRole("button", { name: "Aktif Planla Karşılaştır" });
+    fireEvent.click(compareButtons[0]);
+    await waitFor(() => {
+      expect(screen.getByLabelText("Plan Karşılaştırması")).toBeInTheDocument();
+      expect(screen.getByText(/⇄ Makine Değişti/)).toBeInTheDocument();
+      expect(screen.getByText(/L01 → L02/)).toBeInTheDocument();
+    });
+
+    // 3. Restore superseded v1 as new draft v4
+    fireEvent.click(screen.getByRole("button", { name: "Taslak Olarak Geri Yükle" }));
+    await waitFor(() => {
+      expect(screen.getByText(/v4/)).toBeInTheDocument();
+    });
+    expect(restoreCsrf).toBe("csrf-p5");
+
+    // 4. Optimization tab: choose objective priority & selected order scope
+    fireEvent.click(screen.getByRole("tab", { name: "Optimizasyon Çalıştır" }));
+    fireEvent.change(screen.getByLabelText("Hedef Önceliği"), {
+      target: { value: "makespan_first" },
+    });
+    fireEvent.change(screen.getByLabelText("Sipariş Kapsamı"), {
+      target: { value: "selected" },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/SIP-501 — Anadolu Halı/)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Optimizasyonu Başlat" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Optimizasyon işi kuyruğa alındı/)).toBeInTheDocument();
+    });
+    expect(postedRunBodies).toHaveLength(1);
+    expect(postedRunBodies[0]?.order_ids).toEqual(["ord-501"]);
+    expect(postedRunBodies[0]?.objective_config).toEqual({ objective_mode: "makespan_first" });
   });
 });
