@@ -72,9 +72,20 @@ select:focus-visible {
   cursor: pointer;
 }
 
-.btn-primary:disabled {
+.btn-primary:disabled,
+.btn-warn:disabled {
   opacity: 0.6;
   cursor: not-allowed;
+}
+
+.btn-warn {
+  padding: 8px 14px;
+  border: none;
+  border-radius: 6px;
+  background: #b45309;
+  color: #ffffff;
+  font-weight: 600;
+  cursor: pointer;
 }
 
 .demo-banner {
@@ -584,4 +595,53 @@ th {
   background: #fef2f2;
   color: #7f1d1d;
   margin-bottom: 16px;
+}
+
+.reschedule-panel {
+  background: #ffffff;
+  border: 2px solid #d97706;
+  border-radius: 8px;
+  padding: 16px;
+  margin-bottom: 18px;
+}
+
+.reschedule-panel h3,
+.reschedule-panel h4 {
+  margin: 0 0 6px;
+}
+
+.downtime-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.downtime-chip {
+  background: #fffbeb;
+  border: 1px solid #f59e0b;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 0.86rem;
+}
+
+.reschedule-counters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.counter-pill {
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.reschedule-kpi-impact {
+  margin: 0 0 12px;
+  font-size: 0.9rem;
 }

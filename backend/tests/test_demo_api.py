@@ -51,3 +51,24 @@ def test_demo_compare_rejects_out_of_bounds_time_limit() -> None:
         json={"max_time_seconds": 999.0},
     )
     assert response.status_code == 422
+
+
+def test_demo_reschedule_endpoint_returns_frozen_and_changed_operations() -> None:
+    client = TestClient(create_app())
+    response = client.post(
+        "/api/v1/demo/reschedule",
+        json={"max_time_seconds": 3.0, "deviation_weight": 10},
+    )
+    assert response.status_code == 200
+
+    payload = response.json()
+    assert payload["is_demo_data"] is True
+    assert "Demo verisi" in payload["data_disclaimer"]
+    assert payload["status"] in {"OPTIMAL", "FEASIBLE"}
+    assert len(payload["downtimes_applied"]) == 1
+    assert payload["downtimes_applied"][0]["machine_code"] == "L03"
+    assert payload["summary"]["completed_count"] > 0
+    assert payload["rescheduled_plan"] is not None
+    assert payload["rescheduled_plan"]["is_draft"] is True
+    assert len(payload["rescheduled_plan"]["operations"]) == 52
+    assert len(payload["changes"]) == 52

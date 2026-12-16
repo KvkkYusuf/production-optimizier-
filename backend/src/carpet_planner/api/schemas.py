@@ -181,3 +181,70 @@ class DemoCompareResponse(BaseModel):
     deltas: ComparisonDeltasDto | None
     baseline_plan: SchedulePlanDto
     optimized_plan: SchedulePlanDto | None
+
+
+class DemoRescheduleRequest(BaseModel):
+    """Parameters for simulating the demo breakdown rescheduling scenario."""
+
+    max_time_seconds: float = Field(default=6.0, ge=1.0, le=30.0)
+    deviation_weight: int = Field(default=10, ge=0, le=1000)
+
+
+class OperationChangeDto(BaseModel):
+    """Before/after diff for one operation after breakdown rescheduling."""
+
+    order_no: str
+    sequence_no: int
+    operation_code: str
+    status: Literal[
+        "completed",
+        "in_progress_locked",
+        "in_progress_paused",
+        "unchanged",
+        "shifted",
+        "reassigned",
+    ]
+    old_machine_code: str
+    new_machine_code: str
+    old_start_utc: datetime
+    new_start_utc: datetime
+    old_end_utc: datetime
+    new_end_utc: datetime
+    start_shift_minutes: int
+    end_shift_minutes: int
+
+
+class RescheduleSummaryDto(BaseModel):
+    """Counts and KPI deltas summarizing breakdown rescheduling impact."""
+
+    completed_count: int
+    in_progress_locked_count: int
+    in_progress_paused_count: int
+    reassigned_count: int
+    shifted_count: int
+    unchanged_unstarted_count: int
+    weighted_lateness_delta: int | None
+    total_lateness_delta: int | None
+    makespan_delta: int | None
+    setup_delta: int | None
+
+
+class DemoRescheduleResponse(BaseModel):
+    """Full breakdown rescheduling response for the demo UI."""
+
+    is_demo_data: bool
+    data_disclaimer: str
+    plan_start_utc: datetime
+    site_timezone: str
+    event_time_utc: datetime
+    status: str
+    solve_time_seconds: float
+    downtimes_applied: list[DowntimeDto]
+    machines: list[MachineInfoDto]
+    warnings: list[ValidationIssueDto]
+    summary: RescheduleSummaryDto
+    original_kpi: PlanKpiDto
+    rescheduled_kpi: PlanKpiDto | None
+    changes: list[OperationChangeDto]
+    original_plan: SchedulePlanDto
+    rescheduled_plan: SchedulePlanDto | None

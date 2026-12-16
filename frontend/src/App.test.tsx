@@ -2,7 +2,12 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import * as client from "./api/client";
-import type { DemoCompareResponse, OrderSummaryDto, ScheduledOperationDto } from "./api/types";
+import type {
+  DemoCompareResponse,
+  DemoRescheduleResponse,
+  OrderSummaryDto,
+  ScheduledOperationDto,
+} from "./api/types";
 
 function makeOps(prefix: string, machine: string, count: number): ScheduledOperationDto[] {
   return Array.from({ length: count }, (_, idx) => {
@@ -234,5 +239,108 @@ describe("App Gantt and Comparison UI", () => {
       expect(screen.getByText("Demo verisi")).toBeInTheDocument();
     });
     expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it("runs breakdown scenario, shows frozen/reassigned badges and ARIZA block", async () => {
+    vi.spyOn(client, "fetchDemoComparison").mockResolvedValue(buildMockResponse());
+    const baseOps = makeOps("RES", "L01", 2);
+    const resMock: DemoRescheduleResponse = {
+      is_demo_data: true,
+      data_disclaimer: "Demo verisi - gercek fabrika basarisi degildir",
+      plan_start_utc: "2026-12-14T05:00:00Z",
+      site_timezone: "Europe/Istanbul",
+      event_time_utc: "2026-12-15T07:00:00Z",
+      status: "OPTIMAL",
+      solve_time_seconds: 0.35,
+      downtimes_applied: [
+        {
+          machine_code: "L01",
+          event_type: "breakdown",
+          starts_at_utc: "2026-12-14T07:00:00Z",
+          ends_at_utc: "2026-12-14T11:00:00Z",
+          reason: "Demo arıza senaryosu",
+        },
+      ],
+      machines: [
+        { machine_code: "L01", machine_group: "DOKUMA" },
+        { machine_code: "L02", machine_group: "DOKUMA" },
+      ],
+      warnings: [],
+      summary: {
+        completed_count: 1,
+        in_progress_locked_count: 0,
+        in_progress_paused_count: 0,
+        reassigned_count: 1,
+        shifted_count: 0,
+        unchanged_unstarted_count: 0,
+        weighted_lateness_delta: 300,
+        total_lateness_delta: 60,
+        makespan_delta: 120,
+        setup_delta: 0,
+      },
+      original_kpi: buildMockResponse().baseline_kpi,
+      rescheduled_kpi: buildMockResponse().optimized_kpi,
+      changes: [
+        {
+          order_no: "RES-001",
+          sequence_no: 1,
+          operation_code: "WEAVE",
+          status: "completed",
+          old_machine_code: "L01",
+          new_machine_code: "L01",
+          old_start_utc: "2026-12-14T05:00:00Z",
+          new_start_utc: "2026-12-14T05:00:00Z",
+          old_end_utc: "2026-12-14T07:30:00Z",
+          new_end_utc: "2026-12-14T07:30:00Z",
+          start_shift_minutes: 0,
+          end_shift_minutes: 0,
+        },
+        {
+          order_no: "RES-002",
+          sequence_no: 1,
+          operation_code: "WEAVE",
+          status: "reassigned",
+          old_machine_code: "L01",
+          new_machine_code: "L02",
+          old_start_utc: "2026-12-14T08:00:00Z",
+          new_start_utc: "2026-12-14T08:30:00Z",
+          old_end_utc: "2026-12-14T10:30:00Z",
+          new_end_utc: "2026-12-14T11:00:00Z",
+          start_shift_minutes: 30,
+          end_shift_minutes: 30,
+        },
+      ],
+      original_plan: {
+        algorithm: "CP-SAT",
+        status: "FEASIBLE",
+        is_draft: true,
+        is_demo_data: true,
+        plan_start_utc: "2026-12-14T05:00:00Z",
+        site_timezone: "Europe/Istanbul",
+        operations: baseOps,
+        order_summaries: makeSummaries(2),
+      },
+      rescheduled_plan: {
+        algorithm: "CP-SAT-RESCHEDULE",
+        status: "OPTIMAL",
+        is_draft: true,
+        is_demo_data: true,
+        plan_start_utc: "2026-12-14T05:00:00Z",
+        site_timezone: "Europe/Istanbul",
+        operations: baseOps,
+        order_summaries: makeSummaries(2),
+      },
+    };
+    const resSpy = vi.spyOn(client, "fetchDemoReschedule").mockResolvedValue(resMock);
+
+    render(<App />);
+    const btn = await screen.findByRole("button", { name: "Arıza Senaryosu (L03)" });
+    fireEvent.click(btn);
+
+    expect(await screen.findByText("Arıza Senaryosu ve Plan Değişiklikleri")).toBeInTheDocument();
+    expect(screen.getByText("TAMAMLANDI — SABİT")).toBeInTheDocument();
+    expect(screen.getByText("MAKİNE DEĞİŞTİ")).toBeInTheDocument();
+    expect(screen.getByText("ARIZA")).toBeInTheDocument();
+    expect(resSpy).toHaveBeenCalledTimes(1);
   });
 });

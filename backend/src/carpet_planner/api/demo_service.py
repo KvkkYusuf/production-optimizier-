@@ -11,19 +11,34 @@ from carpet_planner.api.schemas import (
     DemoCompareRequest,
     DemoCompareResponse,
     DemoDatasetSummaryResponse,
+    DemoRescheduleRequest,
+    DemoRescheduleResponse,
     DowntimeDto,
     MachineInfoDto,
     MachineKpiDto,
     MetricDeltaDto,
+    OperationChangeDto,
     OrderSummaryDto,
     PlanKpiDto,
+    RescheduleSummaryDto,
     ScheduledOperationDto,
     SchedulePlanDto,
     ValidationIssueDto,
 )
 from carpet_planner.integrations import load_demo_dataset
-from carpet_planner.optimization import CpSatConfig
-from carpet_planner.planning import PlanningDataset, ScheduleConfig, SchedulePlan, ValidationIssue
+from carpet_planner.optimization import (
+    CpSatConfig,
+    RescheduleConfig,
+    reschedule_after_downtime,
+    solve_cpsat,
+)
+from carpet_planner.planning import (
+    PlanningDataset,
+    ScheduleConfig,
+    SchedulePlan,
+    ValidationIssue,
+    schedule_edd,
+)
 
 DEMO_SITE_TIMEZONE = "Europe/Istanbul"
 DEMO_PLAN_START_UTC = datetime(2026, 12, 14, 5, 0, tzinfo=UTC)
@@ -267,6 +282,97 @@ def run_demo_comparison(
         optimized_plan=(
             _map_plan(dataset, comparison.optimized_plan)
             if comparison.optimized_plan is not None
+            else None
+        ),
+    )
+
+
+def run_demo_reschedule(
+    request: DemoRescheduleRequest, data_dir: Path | None = None
+) -> DemoRescheduleResponse:
+    """Run the demo breakdown rescheduling scenario using ``downtime.csv``."""
+    dataset, warnings = _load_valid_demo(data_dir)
+    if not dataset.downtimes:
+        raise ValueError("Demo dataset contains no downtime events for rescheduling.")
+
+    config = ScheduleConfig(
+        plan_start_utc=DEMO_PLAN_START_UTC,
+        site_timezone=DEMO_SITE_TIMEZONE,
+        horizon_days=60,
+        include_downtime=False,
+    )
+    base_res = solve_cpsat(
+        dataset, config, CpSatConfig(max_time_seconds=min(4.0, request.max_time_seconds))
+    )
+    base_plan = base_res.plan if base_res.plan is not None else schedule_edd(dataset, config)
+
+    event_time_utc = min(dt.starts_at_utc for dt in dataset.downtimes)
+    res_result = reschedule_after_downtime(
+        dataset=dataset,
+        base_plan=base_plan,
+        config=config,
+        reschedule_config=RescheduleConfig(
+            event_time_utc=event_time_utc,
+            max_time_seconds=request.max_time_seconds,
+            deviation_weight=request.deviation_weight,
+        ),
+    )
+
+    disclaimer = (
+        "Demo verisi - gercek fabrika basarisi degildir"
+        if dataset.is_demo_data
+        else "Dogrulanmis veri"
+    )
+    return DemoRescheduleResponse(
+        is_demo_data=dataset.is_demo_data,
+        data_disclaimer=disclaimer,
+        plan_start_utc=DEMO_PLAN_START_UTC,
+        site_timezone=DEMO_SITE_TIMEZONE,
+        event_time_utc=res_result.event_time_utc,
+        status=res_result.status,
+        solve_time_seconds=round(res_result.solve_time_seconds, 3),
+        downtimes_applied=_map_downtimes(dataset),
+        machines=_map_machines(dataset),
+        warnings=_map_warnings(warnings),
+        summary=RescheduleSummaryDto(
+            completed_count=res_result.completed_count,
+            in_progress_locked_count=res_result.in_progress_locked_count,
+            in_progress_paused_count=res_result.in_progress_paused_count,
+            reassigned_count=res_result.reassigned_count,
+            shifted_count=res_result.shifted_count,
+            unchanged_unstarted_count=res_result.unchanged_unstarted_count,
+            weighted_lateness_delta=res_result.weighted_lateness_delta,
+            total_lateness_delta=res_result.total_lateness_delta,
+            makespan_delta=res_result.makespan_delta,
+            setup_delta=res_result.setup_delta,
+        ),
+        original_kpi=_map_kpi(res_result.original_kpi),
+        rescheduled_kpi=(
+            _map_kpi(res_result.rescheduled_kpi)
+            if res_result.rescheduled_kpi is not None
+            else None
+        ),
+        changes=[
+            OperationChangeDto(
+                order_no=c.order_no,
+                sequence_no=c.sequence_no,
+                operation_code=c.operation_code,
+                status=c.status,
+                old_machine_code=c.old_machine_code,
+                new_machine_code=c.new_machine_code,
+                old_start_utc=c.old_start_utc,
+                new_start_utc=c.new_start_utc,
+                old_end_utc=c.old_end_utc,
+                new_end_utc=c.new_end_utc,
+                start_shift_minutes=c.start_shift_minutes,
+                end_shift_minutes=c.end_shift_minutes,
+            )
+            for c in res_result.changes
+        ],
+        original_plan=_map_plan(dataset, res_result.original_plan),
+        rescheduled_plan=(
+            _map_plan(dataset, res_result.rescheduled_plan)
+            if res_result.rescheduled_plan is not None
             else None
         ),
     )

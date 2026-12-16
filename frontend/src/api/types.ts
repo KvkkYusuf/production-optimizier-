@@ -146,3 +146,63 @@ export interface DemoCompareResponse {
   baseline_plan: SchedulePlanDto;
   optimized_plan: SchedulePlanDto | null;
 }
+
+export interface DemoRescheduleRequest {
+  max_time_seconds: number;
+  deviation_weight: number;
+}
+
+export type OperationChangeStatus =
+  | "completed"
+  | "in_progress_locked"
+  | "in_progress_paused"
+  | "unchanged"
+  | "shifted"
+  | "reassigned";
+
+export interface OperationChangeDto {
+  order_no: string;
+  sequence_no: number;
+  operation_code: string;
+  status: OperationChangeStatus;
+  old_machine_code: string;
+  new_machine_code: string;
+  old_start_utc: string;
+  new_start_utc: string;
+  old_end_utc: string;
+  new_end_utc: string;
+  start_shift_minutes: number;
+  end_shift_minutes: number;
+}
+
+export interface RescheduleSummaryDto {
+  completed_count: number;
+  in_progress_locked_count: number;
+  in_progress_paused_count: number;
+  reassigned_count: number;
+  shifted_count: number;
+  unchanged_unstarted_count: number;
+  weighted_lateness_delta: number | null;
+  total_lateness_delta: number | null;
+  makespan_delta: number | null;
+  setup_delta: number | null;
+}
+
+export interface DemoRescheduleResponse {
+  is_demo_data: boolean;
+  data_disclaimer: string;
+  plan_start_utc: string;
+  site_timezone: string;
+  event_time_utc: string;
+  status: string;
+  solve_time_seconds: number;
+  downtimes_applied: DowntimeDto[];
+  machines: MachineInfoDto[];
+  warnings: ValidationIssueDto[];
+  summary: RescheduleSummaryDto;
+  original_kpi: PlanKpiDto;
+  rescheduled_kpi: PlanKpiDto | null;
+  changes: OperationChangeDto[];
+  original_plan: SchedulePlanDto;
+  rescheduled_plan: SchedulePlanDto | null;
+}

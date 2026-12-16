@@ -1,18 +1,25 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { fetchDemoComparison } from "./api/client";
-import type { DemoCompareResponse, ScheduledOperationDto } from "./api/types";
+import { fetchDemoComparison, fetchDemoReschedule } from "./api/client";
+import type {
+  DemoCompareResponse,
+  DemoRescheduleResponse,
+  ScheduledOperationDto,
+} from "./api/types";
 import { ConstraintsAndWarnings } from "./components/ConstraintsAndWarnings";
 import { DemoBanner } from "./components/DemoBanner";
 import { GanttChart, operationKey } from "./components/GanttChart";
 import { KpiComparisonCards } from "./components/KpiComparisonCards";
 import { OperationDetailPanel } from "./components/OperationDetailPanel";
 import { OrderSummaryTable } from "./components/OrderSummaryTable";
+import { ReschedulePanel } from "./components/ReschedulePanel";
 
-type PlanViewMode = "optimized" | "baseline";
+type PlanViewMode = "optimized" | "baseline" | "rescheduled";
 
 export function App() {
   const [data, setData] = useState<DemoCompareResponse | null>(null);
+  const [rescheduleData, setRescheduleData] = useState<DemoRescheduleResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [rescheduling, setRescheduling] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [maxTimeSeconds, setMaxTimeSeconds] = useState<number>(6);
   const [viewMode, setViewMode] = useState<PlanViewMode>("optimized");
@@ -40,6 +47,29 @@ export function App() {
     }
   }, []);
 
+  const runBreakdownScenario = useCallback(async (timeLimitSec: number) => {
+    setRescheduling(true);
+    setErrorMsg(null);
+    try {
+      const response = await fetchDemoReschedule({
+        max_time_seconds: timeLimitSec,
+        deviation_weight: 10,
+      });
+      setRescheduleData(response);
+      if (response.rescheduled_plan) {
+        setViewMode("rescheduled");
+        const firstOp = response.rescheduled_plan.operations[0] ?? null;
+        setSelectedOpKey(firstOp ? operationKey(firstOp) : null);
+      }
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Arıza senaryosu çalıştırılamadı.";
+      setErrorMsg(message);
+    } finally {
+      setRescheduling(false);
+    }
+  }, []);
+
   useEffect(() => {
     void loadComparison(6);
   }, [loadComparison]);
@@ -48,21 +78,27 @@ export function App() {
     if (!data) {
       return null;
     }
+    if (viewMode === "rescheduled" && rescheduleData?.rescheduled_plan) {
+      return rescheduleData.rescheduled_plan;
+    }
     if (viewMode === "optimized" && data.optimized_plan) {
       return data.optimized_plan;
     }
     return data.baseline_plan;
-  }, [data, viewMode]);
+  }, [data, rescheduleData, viewMode]);
 
   const activeMachineKpis = useMemo(() => {
     if (!data) {
       return [];
     }
+    if (viewMode === "rescheduled" && rescheduleData?.rescheduled_kpi) {
+      return rescheduleData.rescheduled_kpi.per_machine;
+    }
     if (viewMode === "optimized" && data.optimized_kpi) {
       return data.optimized_kpi.per_machine;
     }
     return data.baseline_kpi.per_machine;
-  }, [data, viewMode]);
+  }, [data, rescheduleData, viewMode]);
 
   const selectedOperation: ScheduledOperationDto | null = useMemo(() => {
     if (!activePlan || !selectedOpKey) {
@@ -95,9 +131,17 @@ export function App() {
             type="button"
             className="btn-primary"
             onClick={() => void loadComparison(maxTimeSeconds)}
-            disabled={loading}
+            disabled={loading || rescheduling}
           >
             {loading ? "Hesaplanıyor..." : "Yeniden Karşılaştır"}
+          </button>
+          <button
+            type="button"
+            className="btn-warn"
+            onClick={() => void runBreakdownScenario(maxTimeSeconds)}
+            disabled={loading || rescheduling}
+          >
+            {rescheduling ? "Arıza Planlanıyor..." : "Arıza Senaryosu (L03)"}
           </button>
         </div>
       </header>
@@ -157,6 +201,16 @@ export function App() {
               >
                 EDD (Baz Plan)
               </button>
+              {rescheduleData?.rescheduled_plan && (
+                <button
+                  type="button"
+                  className={`btn-tab ${viewMode === "rescheduled" ? "tab-active" : ""}`}
+                  onClick={() => setViewMode("rescheduled")}
+                  aria-pressed={viewMode === "rescheduled"}
+                >
+                  Arıza Sonrası Yeniden Plan (Taslak)
+                </button>
+              )}
             </div>
             <span className="muted">
               Aktif görünüm: <strong>{activePlan.algorithm}</strong> ({activePlan.operations.length}{" "}
@@ -169,8 +223,12 @@ export function App() {
               plan={activePlan}
               machines={data.machines}
               machineKpis={activeMachineKpis}
-              downtimes={data.downtimes}
-              includeDowntime={data.include_downtime}
+              downtimes={
+                viewMode === "rescheduled" && rescheduleData
+                  ? rescheduleData.downtimes_applied
+                  : data.downtimes
+              }
+              includeDowntime={viewMode === "rescheduled" ? true : data.include_downtime}
               selectedOpKey={selectedOpKey}
               onSelectOperation={(op) => setSelectedOpKey(operationKey(op))}
             />
@@ -181,6 +239,8 @@ export function App() {
               isDraft={activePlan.is_draft}
             />
           </div>
+
+          {rescheduleData && <ReschedulePanel reschedule={rescheduleData} />}
 
           <OrderSummaryTable
             baselineSummaries={data.baseline_plan.order_summaries}

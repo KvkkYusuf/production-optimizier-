@@ -9,11 +9,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from carpet_planner import __version__
-from carpet_planner.api.demo_service import get_demo_dataset_summary, run_demo_comparison
+from carpet_planner.api.demo_service import (
+    get_demo_dataset_summary,
+    run_demo_comparison,
+    run_demo_reschedule,
+)
 from carpet_planner.api.schemas import (
     DemoCompareRequest,
     DemoCompareResponse,
     DemoDatasetSummaryResponse,
+    DemoRescheduleRequest,
+    DemoRescheduleResponse,
 )
 
 
@@ -56,6 +62,13 @@ def create_app() -> FastAPI:
     def demo_compare(request: DemoCompareRequest) -> DemoCompareResponse:
         try:
             return run_demo_comparison(request)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @application.post("/api/v1/demo/reschedule", response_model=DemoRescheduleResponse)
+    def demo_reschedule(request: DemoRescheduleRequest) -> DemoRescheduleResponse:
+        try:
+            return run_demo_reschedule(request)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

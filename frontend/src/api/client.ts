@@ -2,6 +2,8 @@ import type {
   DemoCompareRequest,
   DemoCompareResponse,
   DemoDatasetSummaryResponse,
+  DemoRescheduleRequest,
+  DemoRescheduleResponse,
 } from "./types";
 
 export class ApiError extends Error {
@@ -51,4 +53,19 @@ export async function fetchDemoComparison(
     body: JSON.stringify(request),
   });
   return parseJsonOrThrow<DemoCompareResponse>(response);
+}
+
+export async function fetchDemoReschedule(
+  request: DemoRescheduleRequest,
+  baseUrl = "",
+): Promise<DemoRescheduleResponse> {
+  const response = await fetch(`${baseUrl}/api/v1/demo/reschedule`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify(request),
+  });
+  return parseJsonOrThrow<DemoRescheduleResponse>(response);
 }
