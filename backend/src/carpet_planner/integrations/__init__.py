@@ -1,13 +1,65 @@
-"""Data-source integrations including the local demo CSV loader."""
+"""Data-source integrations including CSV loader, read-only OT telemetry, and ERP reconcile."""
 
 from carpet_planner.integrations.demo_csv_loader import (
     DemoDatasetValidationError,
     load_demo_dataset,
     load_demo_dataset_or_raise,
 )
+from carpet_planner.integrations.telemetry_reconciliation import (
+    ALLOWED_TELEMETRY_EVENT_TYPES,
+    ALLOWED_TELEMETRY_QUALITY_CODES,
+    ALLOWED_TELEMETRY_SOURCES,
+    AppOrderSnapshot,
+    AppStockSnapshot,
+    ExternalOrderSnapshot,
+    ExternalStockSnapshot,
+    MachineTelemetryFreshness,
+    ReconciliationDiffItem,
+    ReconciliationReport,
+    TelemetryRecordInput,
+    compute_machine_freshness,
+    reconcile_inventory,
+    reconcile_orders,
+    validate_telemetry_record,
+)
+from carpet_planner.integrations.telemetry_service import (
+    MachineEventView,
+    RejectedTelemetryItem,
+    TelemetryBatchResult,
+    TelemetryValidationError,
+    get_site_telemetry_freshness,
+    ingest_telemetry_batch,
+    list_site_machine_events,
+    reconcile_site_inventory,
+    reconcile_site_orders,
+)
 
 __all__ = [
+    "ALLOWED_TELEMETRY_EVENT_TYPES",
+    "ALLOWED_TELEMETRY_QUALITY_CODES",
+    "ALLOWED_TELEMETRY_SOURCES",
+    "AppOrderSnapshot",
+    "AppStockSnapshot",
     "DemoDatasetValidationError",
+    "ExternalOrderSnapshot",
+    "ExternalStockSnapshot",
+    "MachineEventView",
+    "MachineTelemetryFreshness",
+    "ReconciliationDiffItem",
+    "ReconciliationReport",
+    "RejectedTelemetryItem",
+    "TelemetryBatchResult",
+    "TelemetryRecordInput",
+    "TelemetryValidationError",
+    "compute_machine_freshness",
+    "get_site_telemetry_freshness",
+    "ingest_telemetry_batch",
+    "list_site_machine_events",
     "load_demo_dataset",
     "load_demo_dataset_or_raise",
+    "reconcile_inventory",
+    "reconcile_orders",
+    "reconcile_site_inventory",
+    "reconcile_site_orders",
+    "validate_telemetry_record",
 ]

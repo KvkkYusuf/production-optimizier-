@@ -39,6 +39,8 @@ class Permission(StrEnum):
     IMPORTS_EXECUTE = "imports:execute"
     ACTUALS_WRITE = "actuals:write"
     MAINTENANCE_WRITE = "maintenance:write"
+    INVENTORY_READ = "inventory:read"
+    INVENTORY_WRITE = "inventory:write"
 
 
 ROLE_PERMISSIONS: Mapping[Role, frozenset[Permission]] = {
@@ -53,6 +55,7 @@ ROLE_PERMISSIONS: Mapping[Role, frozenset[Permission]] = {
             Permission.MACHINES_WRITE,
             Permission.ORDERS_READ,
             Permission.PLANS_READ,
+            Permission.INVENTORY_READ,
         }
     ),
     Role.PRODUCTION_MANAGER: frozenset(
@@ -65,6 +68,7 @@ ROLE_PERMISSIONS: Mapping[Role, frozenset[Permission]] = {
             Permission.PLANS_READ,
             Permission.PLANS_APPROVE,
             Permission.PLANS_ACTIVATE,
+            Permission.INVENTORY_READ,
         }
     ),
     Role.PLANNER: frozenset(
@@ -77,6 +81,8 @@ ROLE_PERMISSIONS: Mapping[Role, frozenset[Permission]] = {
             Permission.IMPORTS_EXECUTE,
             Permission.PLANS_READ,
             Permission.PLANS_CREATE,
+            Permission.INVENTORY_READ,
+            Permission.INVENTORY_WRITE,
         }
     ),
     Role.WAREHOUSE: frozenset(
@@ -84,6 +90,8 @@ ROLE_PERMISSIONS: Mapping[Role, frozenset[Permission]] = {
             Permission.SITES_READ,
             Permission.ORDERS_READ,
             Permission.PLANS_READ,
+            Permission.INVENTORY_READ,
+            Permission.INVENTORY_WRITE,
         }
     ),
     Role.OPERATOR: frozenset(
@@ -108,6 +116,7 @@ ROLE_PERMISSIONS: Mapping[Role, frozenset[Permission]] = {
             Permission.MACHINES_READ,
             Permission.ORDERS_READ,
             Permission.PLANS_READ,
+            Permission.INVENTORY_READ,
         }
     ),
 }

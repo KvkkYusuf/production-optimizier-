@@ -13,11 +13,13 @@ import {
 } from "../../api/pilotClient";
 import { ImportWizard } from "../ImportWizard";
 import { PilotExecutionPanel } from "./PilotExecutionPanel";
+import { PilotInventoryPanel } from "./PilotInventoryPanel";
 import { PilotLoginForm } from "./PilotLoginForm";
 import { PilotOptimizationPanel } from "./PilotOptimizationPanel";
 import { PilotPlanBoard } from "./PilotPlanBoard";
+import { PilotReschedulePanel } from "./PilotReschedulePanel";
 
-type PilotTab = "plans" | "optimize" | "execution" | "import";
+type PilotTab = "plans" | "optimize" | "reschedule" | "execution" | "inventory" | "import";
 
 export interface PilotWorkspaceProps {
   baseUrl?: string;
@@ -216,11 +218,29 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
             <button
               type="button"
               role="tab"
+              aria-selected={activeTab === "reschedule"}
+              className={`btn-tab ${activeTab === "reschedule" ? "tab-active" : ""}`}
+              onClick={() => setActiveTab("reschedule")}
+            >
+              Arıza & Yeniden Planla
+            </button>
+            <button
+              type="button"
+              role="tab"
               aria-selected={activeTab === "execution"}
               className={`btn-tab ${activeTab === "execution" ? "tab-active" : ""}`}
               onClick={() => setActiveTab("execution")}
             >
               Saha & Gerçekleşen KPI
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "inventory"}
+              className={`btn-tab ${activeTab === "inventory" ? "tab-active" : ""}`}
+              onClick={() => setActiveTab("inventory")}
+            >
+              Stok & BOM
             </button>
             <button
               type="button"
@@ -256,11 +276,33 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
             />
           )}
 
+          {activeTab === "reschedule" && (
+            <PilotReschedulePanel
+              siteId={selectedSite.id}
+              siteTimezone={selectedSite.timezone}
+              plans={plans}
+              permissions={session.user.permissions}
+              csrfToken={session.csrfToken}
+              onPlansChanged={() => loadSiteResources(selectedSite.id)}
+              baseUrl={baseUrl}
+            />
+          )}
+
           {activeTab === "execution" && (
             <PilotExecutionPanel
               siteId={selectedSite.id}
               siteTimezone={selectedSite.timezone}
               plans={plans}
+              permissions={session.user.permissions}
+              csrfToken={session.csrfToken}
+              baseUrl={baseUrl}
+            />
+          )}
+
+          {activeTab === "inventory" && (
+            <PilotInventoryPanel
+              siteId={selectedSite.id}
+              siteTimezone={selectedSite.timezone}
               permissions={session.user.permissions}
               csrfToken={session.csrfToken}
               baseUrl={baseUrl}
