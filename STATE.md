@@ -1,11 +1,11 @@
 # Durum (en fazla 30 satır)
-- Aktif kart: S5.1 (C — Pilot: Pilot fabrika bul, demo göster | Yazılı pilot anlaşması)
-- Son tamamlanan: Pilot Frontend Çalışma Alanı (cookie auth + tesis seçimi + plan onay/aktif plan geçişi + asenkron CP-SAT paneli + ImportWizard, Demo modundan izole)
-- Bekleyen karar: yok (ADR-001/002/003 kabul edildi; Faz 1 S5.2'de gerçek fabrika verisiyle açılacak)
-- Gerçek fabrika verisi: yok (S5.1 yazılı anlaşma + S5.2 keşif bekleniyor)
-- Son PostgreSQL 17 doğrulaması (Docker ephemeral, S4.5+Worker):
+- Aktif kart: S5.1 / Faz 1 Keşif (Pilot fabrika verisi & görüşme bekleniyor; PHASE_01_DISCOVERY_DATA kutuları fabrika teyidi gelene kadar açık)
+- Son tamamlanan: Faz 1 Keşif Paketi + Veri Kalitesi Denetçisi (process-map, data-dictionary.csv, interview-guide, pilot-scope, factory_data_audit + audit_factory_data.py)
+- Bekleyen karar: yok (ADR-001/002/003 kabul edildi)
+- Gerçek fabrika verisi: yok (S5.1 anlaşma + gerçek CSV/Excel bekleniyor)
+- Son PostgreSQL 17 doğrulaması (Docker ephemeral):
   - `pytest` (migrations, auth/tenancy, import, plan approval, privacy, optimization worker): **17 passed**
   - `scripts/backup_restore_drill.py` -> `status: passed` (31 tablo, 77903 B, 7.438s)
 - Son tam paket kontrolü (sandboxed):
-  - Backend: `pytest` -> 67 passed, 15 skipped (TEST_DATABASE_URL olmadan); `ruff` -> All checks passed!; `mypy` -> 0 issues (55 files)
-  - Frontend: `npm run typecheck`, `npm run test` (**10 passed / 3 dosya**), `npm run build` (47 modül temiz)
+  - Backend: `pytest` -> 70 passed, 15 skipped (TEST_DATABASE_URL olmadan); `ruff` -> All checks passed!; `mypy` -> 0 issues (56 files)
+  - Frontend: `npm run typecheck`, `npm run test` (10 passed / 3 dosya), `npm run build` (47 modül temiz)
