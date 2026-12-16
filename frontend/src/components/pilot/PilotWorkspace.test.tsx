@@ -600,4 +600,172 @@ describe("PilotWorkspace", () => {
     });
     expect(postedCsrf).toBe("csrf-wh-7");
   });
+
+  it("logs breakdown event and runs dynamic reschedule to produce a draft on Arıza & Yeniden Planla tab", async () => {
+    const activePlan: PlanDto = {
+      id: "plan-act-1",
+      site_id: SITE_A1.id,
+      plan_name: "Ana Plan",
+      version_no: 1,
+      horizon_start: "2026-12-14T06:00:00Z",
+      horizon_end: "2026-12-17T06:00:00Z",
+      status: "active",
+      row_version: 2,
+      objective_config: {},
+      solver_status: "OPTIMAL",
+      objective_value: "0",
+      created_by: "u-planner",
+      approved_by: "u-pm",
+      approved_at: "2026-12-13T15:00:00Z",
+      created_at: "2026-12-13T14:00:00Z",
+    };
+
+    let events: Array<Record<string, unknown>> = [];
+    let postedCsrf: string | undefined;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const headers = (init?.headers as Record<string, string> | undefined) ?? {};
+
+      if (url.endsWith("/api/v1/me")) {
+        return makeJsonResponse({
+          user: {
+            user_id: "u-planner",
+            company_id: "comp-a",
+            email: "planner@a.example",
+            full_name: "Ahmet Planlamacı",
+            role: "planner",
+            site_ids: [SITE_A1.id],
+            permissions: ["sites:read", "machines:read", "machines:write", "plans:read", "plans:create"],
+          },
+          csrf_token: "csrf-rs-11",
+        });
+      }
+      if (url.endsWith("/api/v1/sites")) {
+        return makeJsonResponse([SITE_A1]);
+      }
+      if (url.includes("/api/v1/plans")) {
+        return makeJsonResponse([activePlan]);
+      }
+      if (url.includes("/api/v1/optimization-runs")) {
+        return makeJsonResponse([]);
+      }
+      if (url.includes("/api/v1/machines")) {
+        return makeJsonResponse([
+          {
+            id: "mach-l01",
+            company_id: "comp-a",
+            site_id: SITE_A1.id,
+            code: "L01",
+            name: "Tezgah 1",
+            machine_type: "loom",
+            status: "available",
+            is_active: true,
+          },
+        ]);
+      }
+      if (url.includes("/api/v1/rescheduling/sites/") && url.endsWith("/events") && init?.method === "POST") {
+        postedCsrf = headers["X-CSRF-Token"];
+        const ev = {
+          id: "ev-1",
+          site_id: SITE_A1.id,
+          machine_id: "mach-l01",
+          machine_code: "L01",
+          machine_name: "Tezgah 1",
+          event_type: "breakdown",
+          starts_at: "2026-12-14T08:30:00Z",
+          ends_at: "2026-12-14T12:30:00Z",
+          reason: "Mil arızası",
+        };
+        events = [ev];
+        return makeJsonResponse(ev, 201);
+      }
+      if (url.includes("/api/v1/rescheduling/sites/") && url.endsWith("/events")) {
+        return makeJsonResponse(events);
+      }
+      if (url.includes("/api/v1/rescheduling/sites/") && url.endsWith("/reschedule") && init?.method === "POST") {
+        postedCsrf = headers["X-CSRF-Token"];
+        return makeJsonResponse(
+          {
+            run_id: "run-rs-1",
+            base_plan_id: activePlan.id,
+            base_plan_name: activePlan.plan_name,
+            base_plan_version: 1,
+            draft_plan_id: "plan-draft-2",
+            draft_plan_name: "Ana Plan (Reschedule)",
+            draft_plan_version: 1,
+            solver_status: "OPTIMAL",
+            solve_time_seconds: 0.42,
+            event_time_utc: "2026-12-14T08:30:00Z",
+            completed_count: 1,
+            in_progress_locked_count: 0,
+            in_progress_paused_count: 0,
+            reassigned_count: 1,
+            shifted_count: 0,
+            unchanged_unstarted_count: 0,
+            weighted_lateness_delta: 0,
+            total_lateness_delta: 0,
+            makespan_delta: 30,
+            setup_delta: 0,
+            before_kpi: {
+              makespan_minutes: 200,
+              total_setup_minutes: 20,
+              total_lateness_minutes: 0,
+              weighted_lateness_minutes: 0,
+              late_orders: 0,
+            },
+            after_kpi: {
+              makespan_minutes: 230,
+              total_setup_minutes: 20,
+              total_lateness_minutes: 0,
+              weighted_lateness_minutes: 0,
+              late_orders: 0,
+            },
+            changes: [
+              {
+                order_no: "ORD-RS-2#L1",
+                sequence_no: 1,
+                operation_code: "WEAVE",
+                status: "reassigned",
+                old_machine_code: "L01",
+                new_machine_code: "L02",
+                old_start_utc: "2026-12-14T09:00:00Z",
+                new_start_utc: "2026-12-14T09:30:00Z",
+                old_end_utc: "2026-12-14T11:00:00Z",
+                new_end_utc: "2026-12-14T11:30:00Z",
+                start_shift_minutes: 30,
+                end_shift_minutes: 30,
+              },
+            ],
+          },
+          201,
+        );
+      }
+      return makeJsonResponse({ detail: "Unexpected" }, 500);
+    });
+
+    render(<PilotWorkspace />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Ahmet Planlamacı/)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("tab", { name: "Arıza & Yeniden Planla" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Duruş / Arıza Kaydet" })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Duruş / Arıza Kaydet" }));
+    await waitFor(() => {
+      expect(screen.getByText(/L01 için breakdown olayı kaydedildi/)).toBeInTheDocument();
+    });
+    expect(postedCsrf).toBe("csrf-rs-11");
+
+    fireEvent.click(screen.getByRole("button", { name: "Kalan İşleri Yeniden Planla" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Ana Plan \(Reschedule\) v1.*Aktif plan değişmedi/)).toBeInTheDocument();
+      expect(screen.getByText("L01 -> L02")).toBeInTheDocument();
+    });
+  });
 });

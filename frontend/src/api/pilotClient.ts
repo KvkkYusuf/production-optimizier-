@@ -649,3 +649,164 @@ export async function fetchSiteMaterialRequirements(
   );
   return parsePilotJsonOrThrow<MaterialRequirementsDto>(response);
 }
+
+export interface SiteMachineDto {
+  id: string;
+  company_id: string;
+  site_id: string;
+  code: string;
+  name: string;
+  machine_type: string;
+  status: string;
+  is_active: boolean;
+}
+
+export type CalendarEventType = "breakdown" | "maintenance" | "planned_stop" | "blocked";
+
+export interface MachineCalendarEventDto {
+  id: string;
+  site_id: string;
+  machine_id: string;
+  machine_code: string;
+  machine_name: string;
+  event_type: string;
+  starts_at: string;
+  ends_at: string;
+  reason: string | null;
+}
+
+export interface MachineCalendarEventCreateDto {
+  machine_id: string;
+  event_type: CalendarEventType;
+  starts_at: string;
+  ends_at: string;
+  reason?: string | null;
+}
+
+export interface RescheduleKpiSnapshotDto {
+  makespan_minutes: number;
+  total_setup_minutes: number;
+  total_lateness_minutes: number;
+  weighted_lateness_minutes: number;
+  late_orders: number;
+}
+
+export interface RescheduleOperationChangeDto {
+  order_no: string;
+  sequence_no: number;
+  operation_code: string;
+  status: string;
+  old_machine_code: string;
+  new_machine_code: string;
+  old_start_utc: string;
+  new_start_utc: string;
+  old_end_utc: string;
+  new_end_utc: string;
+  start_shift_minutes: number;
+  end_shift_minutes: number;
+}
+
+export interface DynamicRescheduleDto {
+  run_id: string;
+  base_plan_id: string;
+  base_plan_name: string;
+  base_plan_version: number;
+  draft_plan_id: string | null;
+  draft_plan_name: string | null;
+  draft_plan_version: number | null;
+  solver_status: string;
+  solve_time_seconds: number;
+  event_time_utc: string;
+  completed_count: number;
+  in_progress_locked_count: number;
+  in_progress_paused_count: number;
+  reassigned_count: number;
+  shifted_count: number;
+  unchanged_unstarted_count: number;
+  weighted_lateness_delta: number | null;
+  total_lateness_delta: number | null;
+  makespan_delta: number | null;
+  setup_delta: number | null;
+  before_kpi: RescheduleKpiSnapshotDto;
+  after_kpi: RescheduleKpiSnapshotDto | null;
+  changes: RescheduleOperationChangeDto[];
+}
+
+export async function fetchSiteMachines(
+  siteId: string,
+  baseUrl = "",
+): Promise<SiteMachineDto[]> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/machines?site_id=${encodeURIComponent(siteId)}`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    },
+  );
+  return parsePilotJsonOrThrow<SiteMachineDto[]>(response);
+}
+
+export async function fetchSiteCalendarEvents(
+  siteId: string,
+  baseUrl = "",
+): Promise<MachineCalendarEventDto[]> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/rescheduling/sites/${encodeURIComponent(siteId)}/events`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    },
+  );
+  return parsePilotJsonOrThrow<MachineCalendarEventDto[]>(response);
+}
+
+export async function createMachineCalendarEvent(
+  siteId: string,
+  payload: MachineCalendarEventCreateDto,
+  csrfToken: string,
+  baseUrl = "",
+): Promise<MachineCalendarEventDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/rescheduling/sites/${encodeURIComponent(siteId)}/events`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": csrfToken,
+        Accept: "application/json",
+      },
+      body: JSON.stringify(payload),
+    },
+  );
+  return parsePilotJsonOrThrow<MachineCalendarEventDto>(response);
+}
+
+export async function triggerDynamicReschedule(
+  siteId: string,
+  payload: {
+    event_time_utc: string;
+    max_time_seconds: number;
+    deviation_weight: number;
+    draft_plan_name?: string | null;
+  },
+  csrfToken: string,
+  baseUrl = "",
+): Promise<DynamicRescheduleDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/rescheduling/sites/${encodeURIComponent(siteId)}/reschedule`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": csrfToken,
+        Accept: "application/json",
+      },
+      body: JSON.stringify(payload),
+    },
+  );
+  return parsePilotJsonOrThrow<DynamicRescheduleDto>(response);
+}
