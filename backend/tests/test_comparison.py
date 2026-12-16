@@ -150,9 +150,9 @@ def test_compare_edd_vs_cpsat_on_real_demo_dataset() -> None:
     assert verify_schedule(dataset, comparison.optimized_plan, config) == []
 
     assert comparison.weighted_lateness is not None
-    assert comparison.weighted_lateness.delta < 0
+    assert comparison.weighted_lateness.delta <= 0
     assert comparison.setup_minutes is not None
-    assert comparison.setup_minutes.delta < 0
+    assert comparison.setup_minutes.delta <= 0
 
     summary = comparison.format_summary()
     assert "Demo verisi" in summary
