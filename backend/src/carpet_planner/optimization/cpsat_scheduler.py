@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import time
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, timedelta
@@ -28,6 +29,7 @@ from carpet_planner.planning.schedule import (
     compute_processing_minutes,
     compute_setup_minutes,
     priority_weight,
+    verify_schedule,
 )
 
 
@@ -44,7 +46,7 @@ class CpSatConfig:
         if not math.isfinite(self.max_time_seconds) or self.max_time_seconds <= 0:
             raise ValueError("max_time_seconds must be positive")
         if self.num_workers < 1:
-            raise ValueError("num_workers must be >= 1")
+            raise ValueError("num_workers >= 1")
         if self.horizon_buffer_days < 0:
             raise ValueError("horizon_buffer_days must be >= 0")
 
@@ -71,6 +73,14 @@ class _MachineCalendarTables:
 
 
 @dataclass(frozen=True)
+class _PreCandidate:
+    cap: MachineCapability
+    proc_min: int
+    min_dur: int
+    max_dur: int
+
+
+@dataclass(frozen=True)
 class _CandidateVars:
     op_idx: int
     machine_code: str
@@ -80,6 +90,14 @@ class _CandidateVars:
     ws: cp_model.IntVar
     we: cp_model.IntVar
     dur: cp_model.IntVar | int
+
+
+def _plan_rank(plan: SchedulePlan) -> tuple[int, int, int]:
+    return (
+        plan.metrics.weighted_lateness_minutes,
+        plan.metrics.makespan_minutes,
+        plan.metrics.total_setup_minutes,
+    )
 
 
 def _build_calendar_tables(cal: MachineCalendar) -> _MachineCalendarTables:
@@ -94,15 +112,13 @@ def _build_calendar_tables(cal: MachineCalendar) -> _MachineCalendarTables:
         cum_ends.append(acc)
         offsets.append(iv.start_minute - cum_starts[-1])
 
-    min_off = min(offsets, default=0)
-    max_off = max(offsets, default=0)
     return _MachineCalendarTables(
         total_work=acc,
         cum_starts=tuple(cum_starts),
         cum_ends=tuple(cum_ends),
         offsets=tuple(offsets),
-        min_offset=min_off,
-        max_offset=max_off,
+        min_offset=min(offsets, default=0),
+        max_offset=max(offsets, default=0),
     )
 
 
@@ -113,7 +129,7 @@ def _link_working_to_wall_clock(
     we: cp_model.IntVar,
     op_setup_start: cp_model.IntVar,
     op_end: cp_model.IntVar,
-    x: cp_model.IntVar,
+    x: cp_model.IntVar | None,
     prefix: str,
 ) -> None:
     num_iv = len(tables.cum_starts)
@@ -130,7 +146,6 @@ def _link_working_to_wall_clock(
     model.add_element(k_s, offsets_list, off_s)
     model.add(ws >= cs_s)
     model.add(ws <= ce_s - 1)
-    model.add(op_setup_start == ws + off_s).only_enforce_if(x)
 
     k_e = model.new_int_var(0, num_iv - 1, f"{prefix}_ke")
     cs_e = model.new_int_var(0, tables.total_work - 1, f"{prefix}_cse")
@@ -141,7 +156,400 @@ def _link_working_to_wall_clock(
     model.add_element(k_e, offsets_list, off_e)
     model.add(we >= cs_e + 1)
     model.add(we <= ce_e)
-    model.add(op_end == we + off_e).only_enforce_if(x)
+
+    if x is None:
+        model.add(op_setup_start == ws + off_s)
+        model.add(op_end == we + off_e)
+    else:
+        model.add(op_setup_start == ws + off_s).only_enforce_if(x)
+        model.add(op_end == we + off_e).only_enforce_if(x)
+
+
+def _complete_downstream_stages(
+    dataset: PlanningDataset,
+    config: ScheduleConfig,
+    stage1_ops: list[ScheduledOperation],
+    calendars: dict[str, MachineCalendar],
+    product_by_code: dict[str, Product],
+    routings_by_product: dict[str, list[ProductRoutingStep]],
+    caps_by_key: dict[tuple[str, str, str, str], list[MachineCapability]],
+    transition_lookup: dict[tuple[str, str, str], int],
+) -> SchedulePlan:
+    plan_start = config.plan_start_utc.astimezone(UTC)
+    all_ops = list(stage1_ops)
+    prev_step_end_min = {op.order_no: op.end_minute for op in stage1_ops}
+    machine_free_min: dict[str, int] = {m: 0 for m in calendars}
+    machine_last_pc: dict[str, str | None] = {m: None for m in calendars}
+    for op in sorted(stage1_ops, key=lambda o: (o.setup_start_minute, o.end_minute)):
+        machine_free_min[op.machine_code] = max(machine_free_min[op.machine_code], op.end_minute)
+        machine_last_pc[op.machine_code] = product_by_code[op.product_code].pattern_color_key
+
+    stages: dict[int, list[tuple[Order, ProductRoutingStep]]] = defaultdict(list)
+    for order_obj in dataset.orders:
+        for step_obj in routings_by_product[order_obj.product_code]:
+            if step_obj.sequence_no >= 2:
+                stages[step_obj.sequence_no].append((order_obj, step_obj))
+
+    for seq_no in sorted(stages):
+        pending = [
+            (
+                order_obj,
+                step_obj,
+                prev_step_end_min[order_obj.order_no] + step_obj.min_wait_minutes,
+            )
+            for order_obj, step_obj in stages[seq_no]
+        ]
+        while pending:
+            eligible_machines = {
+                cap_item.machine_code
+                for order_obj, step_obj, _ in pending
+                for cap_item in caps_by_key[
+                    (
+                        order_obj.site_code,
+                        order_obj.product_code,
+                        step_obj.operation_code,
+                        step_obj.machine_group,
+                    )
+                ]
+            }
+            now = min(machine_free_min[m] for m in eligible_machines)
+            ready_now = [item for item in pending if item[2] <= now]
+            if ready_now:
+                chosen = min(
+                    ready_now,
+                    key=lambda item: (
+                        item[0].requested_due_at_utc,
+                        item[0].priority,
+                        item[2],
+                        item[0].order_no,
+                    ),
+                )
+            else:
+                chosen = min(
+                    pending,
+                    key=lambda item: (
+                        item[2],
+                        item[0].requested_due_at_utc,
+                        item[0].priority,
+                        item[0].order_no,
+                    ),
+                )
+            pending.remove(chosen)
+            order_c, step_c, ready_min = chosen
+            curr_pc = product_by_code[order_c.product_code].pattern_color_key
+
+            best_tuple: tuple[int, int, str, int, int, int, int] | None = None
+            for cap_cand in caps_by_key[
+                (
+                    order_c.site_code,
+                    order_c.product_code,
+                    step_c.operation_code,
+                    step_c.machine_group,
+                )
+            ]:
+                cal = calendars[cap_cand.machine_code]
+                sm = compute_setup_minutes(
+                    cap_cand.machine_code,
+                    machine_last_pc[cap_cand.machine_code],
+                    curr_pc,
+                    cap_cand.setup_minutes,
+                    transition_lookup,
+                )
+                pm = compute_processing_minutes(order_c.quantity, cap_cand.rate_per_hour)
+                ss = cal.next_working_minute(max(machine_free_min[cap_cand.machine_code], ready_min))
+                se = cal.advance_working_minutes(ss, sm)
+                ps = cal.next_working_minute(se)
+                pe = cal.advance_working_minutes(ps, pm)
+                cand_tuple = (pe, sm, cap_cand.machine_code, ss, se, ps, pm)
+                if best_tuple is None or cand_tuple[:3] < best_tuple[:3]:
+                    best_tuple = cand_tuple
+
+            assert best_tuple is not None
+            pe, sm, mc, ss, se, ps, pm = best_tuple
+            all_ops.append(
+                ScheduledOperation(
+                    order_no=order_c.order_no,
+                    product_code=order_c.product_code,
+                    sequence_no=step_c.sequence_no,
+                    operation_code=step_c.operation_code,
+                    machine_group=step_c.machine_group,
+                    machine_code=mc,
+                    setup_start_minute=ss,
+                    setup_end_minute=se,
+                    start_minute=ps,
+                    end_minute=pe,
+                    setup_start_utc=plan_start + timedelta(minutes=ss),
+                    start_utc=plan_start + timedelta(minutes=ps),
+                    end_utc=plan_start + timedelta(minutes=pe),
+                    setup_minutes=sm,
+                    processing_minutes=pm,
+                )
+            )
+            machine_free_min[mc] = pe
+            machine_last_pc[mc] = curr_pc
+            prev_step_end_min[order_c.order_no] = pe
+
+    return build_schedule_plan(
+        dataset, config, all_ops, algorithm="CP-SAT", status="FEASIBLE"
+    )
+
+
+def _solve_stage1_warm_start(
+    dataset: PlanningDataset,
+    effective_config: ScheduleConfig,
+    edd_plan: SchedulePlan,
+    calendars: dict[str, MachineCalendar],
+    tables_by_machine: dict[str, _MachineCalendarTables],
+    product_by_code: dict[str, Product],
+    routings_by_product: dict[str, list[ProductRoutingStep]],
+    caps_by_key: dict[tuple[str, str, str, str], list[MachineCapability]],
+    transition_lookup: dict[tuple[str, str, str], int],
+    transition_machines: set[str],
+    stage1_time: float,
+    num_workers: int,
+) -> SchedulePlan | None:
+    orders = sorted(dataset.orders, key=lambda o: o.order_no)
+    if len(orders) < 6 or stage1_time < 1.0:
+        return None
+
+    stage1_machines = sorted(
+        {
+            cap_item.machine_code
+            for order_obj in orders
+            for cap_item in caps_by_key[
+                (
+                    order_obj.site_code,
+                    order_obj.product_code,
+                    routings_by_product[order_obj.product_code][0].operation_code,
+                    routings_by_product[order_obj.product_code][0].machine_group,
+                )
+            ]
+        }
+    )
+    if not stage1_machines:
+        return None
+    if not all(m in transition_machines for m in stage1_machines):
+        return None
+
+    ref_intervals = calendars[stage1_machines[0]].intervals
+    if not ref_intervals:
+        return None
+    if any(calendars[m].intervals != ref_intervals for m in stage1_machines[1:]):
+        return None
+
+    plan_start = effective_config.plan_start_utc.astimezone(UTC)
+    tables = tables_by_machine[stage1_machines[0]]
+    total_work = tables.total_work
+    wall_horizon = ref_intervals[-1].end_minute
+
+    model = cp_model.CpModel()
+    proc_start = [model.new_int_var(0, total_work - 1, f"s1_s_{i}") for i in range(len(orders))]
+    proc_end = [model.new_int_var(1, total_work, f"s1_e_{i}") for i in range(len(orders))]
+    wall_end = [model.new_int_var(1, wall_horizon, f"s1_we_{i}") for i in range(len(orders))]
+
+    num_iv = len(tables.cum_starts)
+    cum_starts_list = list(tables.cum_starts)
+    cum_ends_list = list(tables.cum_ends)
+    offsets_list = list(tables.offsets)
+    for i in range(len(orders)):
+        k_e = model.new_int_var(0, num_iv - 1, f"s1_ke_{i}")
+        cs_e = model.new_int_var(0, total_work - 1, f"s1_cse_{i}")
+        ce_e = model.new_int_var(1, total_work, f"s1_cee_{i}")
+        off_e = model.new_int_var(tables.min_offset, tables.max_offset, f"s1_offe_{i}")
+        model.add_element(k_e, cum_starts_list, cs_e)
+        model.add_element(k_e, cum_ends_list, ce_e)
+        model.add_element(k_e, offsets_list, off_e)
+        model.add(proc_end[i] >= cs_e + 1)
+        model.add(proc_end[i] <= ce_e)
+        model.add(wall_end[i] == proc_end[i] + off_e)
+
+    used: list[list[cp_model.IntVar]] = [[] for _ in range(len(orders))]
+    lits: dict[tuple[str, int | None, int | None], cp_model.IntVar] = {}
+    idle_vars: dict[str, cp_model.IntVar] = {}
+
+    for m_code in stage1_machines:
+        ok: list[int] = []
+        cap_m: dict[int, MachineCapability] = {}
+        for i, order_obj in enumerate(orders):
+            step1 = routings_by_product[order_obj.product_code][0]
+            for cap_item in caps_by_key[
+                (
+                    order_obj.site_code,
+                    order_obj.product_code,
+                    step1.operation_code,
+                    step1.machine_group,
+                )
+            ]:
+                if cap_item.machine_code == m_code:
+                    ok.append(i)
+                    cap_m[i] = cap_item
+
+        idle_var = model.new_bool_var(f"s1_idle_{m_code}")
+        idle_vars[m_code] = idle_var
+        arcs: list[tuple[int, int, cp_model.LiteralT]] = [(0, 0, idle_var)]
+        for i in ok:
+            x_var = model.new_bool_var(f"s1_x_{i}_{m_code}")
+            used[i].append(x_var)
+            dur = compute_processing_minutes(orders[i].quantity, cap_m[i].rate_per_hour)
+            model.add(proc_end[i] == proc_start[i] + dur).only_enforce_if(x_var)
+            first_lit = model.new_bool_var(f"s1_f_{m_code}_{i}")
+            last_lit = model.new_bool_var(f"s1_l_{m_code}_{i}")
+            arcs += [(0, i + 1, first_lit), (i + 1, 0, last_lit), (i + 1, i + 1, x_var.Not())]
+            model.add(proc_start[i] >= cap_m[i].setup_minutes).only_enforce_if(first_lit)
+            lits[(m_code, None, i)] = first_lit
+            lits[(m_code, i, None)] = last_lit
+
+        for i in ok:
+            pc_i = product_by_code[orders[i].product_code].pattern_color_key
+            for j in ok:
+                if i == j:
+                    continue
+                pc_j = product_by_code[orders[j].product_code].pattern_color_key
+                arc_lit = model.new_bool_var(f"s1_a_{m_code}_{i}_{j}")
+                arcs.append((i + 1, j + 1, arc_lit))
+                st_ij = compute_setup_minutes(
+                    m_code, pc_i, pc_j, cap_m[j].setup_minutes, transition_lookup
+                )
+                model.add(proc_start[j] >= proc_end[i] + st_ij).only_enforce_if(arc_lit)
+                lits[(m_code, i, j)] = arc_lit
+        model.add_circuit(arcs)
+
+    late_vars: list[cp_model.IntVar] = []
+    late_weights: list[int] = []
+    scale = wall_horizon + 1
+    for i, order_obj in enumerate(orders):
+        if not used[i]:
+            return None
+        model.add_exactly_one(used[i])
+        due_wall = math.floor((order_obj.requested_due_at_utc - plan_start).total_seconds() / 60)
+        downstream_min = 0
+        for step_later in routings_by_product[order_obj.product_code][1:]:
+            later_caps = caps_by_key[
+                (
+                    order_obj.site_code,
+                    order_obj.product_code,
+                    step_later.operation_code,
+                    step_later.machine_group,
+                )
+            ]
+            if later_caps:
+                min_step_dur = min(
+                    c.setup_minutes + compute_processing_minutes(order_obj.quantity, c.rate_per_hour)
+                    for c in later_caps
+                )
+                downstream_min += step_later.min_wait_minutes + min_step_dur
+        target_due = due_wall - downstream_min
+        late_ub = max(0, wall_horizon - target_due)
+        lv = model.new_int_var(0, late_ub, f"s1_late_{i}")
+        model.add(lv >= wall_end[i] - target_due)
+        late_vars.append(lv)
+        late_weights.append(scale * priority_weight(order_obj.priority))
+
+    makespan_var = model.new_int_var(0, wall_horizon, "s1_ms")
+    model.add_max_equality(makespan_var, wall_end)
+    model.minimize(
+        cp_model.LinearExpr.weighted_sum([*late_vars, makespan_var], [*late_weights, 1])
+    )
+
+    order_to_idx = {o.order_no: i for i, o in enumerate(orders)}
+    edd_s1 = [op for op in edd_plan.operations if op.sequence_no == 1]
+    for m_code in stage1_machines:
+        seq = [
+            order_to_idx[op.order_no]
+            for op in sorted(edd_s1, key=lambda o: (o.setup_start_minute, o.end_minute))
+            if op.machine_code == m_code
+        ]
+        model.add_hint(idle_vars[m_code], int(len(seq) == 0))
+        path: list[int | None] = [None, *seq, None]
+        chosen_pairs = set(pairwise(path))
+        for (mm, a, b), lit in lits.items():
+            if mm == m_code:
+                model.add_hint(lit, int((a, b) in chosen_pairs))
+
+    solver = cp_model.CpSolver()
+    solver.parameters.max_time_in_seconds = stage1_time
+    solver.parameters.num_workers = num_workers
+    status = solver.solve(model)
+    if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        return None
+
+    stage1_ops: list[ScheduledOperation] = []
+    for m_code in stage1_machines:
+        nxt = {
+            a: b
+            for (mm, a, b), lit in lits.items()
+            if mm == m_code and solver.boolean_value(lit)
+        }
+        seq_indices: list[int] = []
+        cur = nxt.get(None)
+        while cur is not None:
+            seq_indices.append(cur)
+            cur = nxt[cur]
+
+        cal = calendars[m_code]
+        free = 0
+        last_pc: str | None = None
+        for idx in seq_indices:
+            order_obj = orders[idx]
+            step1 = routings_by_product[order_obj.product_code][0]
+            cap_item = next(
+                c
+                for c in caps_by_key[
+                    (
+                        order_obj.site_code,
+                        order_obj.product_code,
+                        step1.operation_code,
+                        step1.machine_group,
+                    )
+                ]
+                if c.machine_code == m_code
+            )
+            curr_pc = product_by_code[order_obj.product_code].pattern_color_key
+            sm = compute_setup_minutes(m_code, last_pc, curr_pc, cap_item.setup_minutes, transition_lookup)
+            pm = compute_processing_minutes(order_obj.quantity, cap_item.rate_per_hour)
+            ss = cal.next_working_minute(free)
+            se = cal.advance_working_minutes(ss, sm)
+            ps = cal.next_working_minute(se)
+            pe = cal.advance_working_minutes(ps, pm)
+            stage1_ops.append(
+                ScheduledOperation(
+                    order_no=order_obj.order_no,
+                    product_code=order_obj.product_code,
+                    sequence_no=step1.sequence_no,
+                    operation_code=step1.operation_code,
+                    machine_group=step1.machine_group,
+                    machine_code=m_code,
+                    setup_start_minute=ss,
+                    setup_end_minute=se,
+                    start_minute=ps,
+                    end_minute=pe,
+                    setup_start_utc=plan_start + timedelta(minutes=ss),
+                    start_utc=plan_start + timedelta(minutes=ps),
+                    end_utc=plan_start + timedelta(minutes=pe),
+                    setup_minutes=sm,
+                    processing_minutes=pm,
+                )
+            )
+            free = pe
+            last_pc = curr_pc
+
+    try:
+        candidate_plan = _complete_downstream_stages(
+            dataset=dataset,
+            config=effective_config,
+            stage1_ops=stage1_ops,
+            calendars=calendars,
+            product_by_code=product_by_code,
+            routings_by_product=routings_by_product,
+            caps_by_key=caps_by_key,
+            transition_lookup=transition_lookup,
+        )
+    except ValueError:
+        return None
+
+    if verify_schedule(dataset, candidate_plan, effective_config):
+        return None
+    return candidate_plan
 
 
 def solve_cpsat(
@@ -150,6 +558,7 @@ def solve_cpsat(
     solver_config: CpSatConfig | None = None,
 ) -> CpSatSolveResult:
     """Solve multi-machine carpet scheduling using OR-Tools CP-SAT."""
+    total_start = time.perf_counter()
     solver_cfg = solver_config if solver_config is not None else CpSatConfig()
     plan_start = config.plan_start_utc.astimezone(UTC)
 
@@ -208,6 +617,29 @@ def solve_cpsat(
     }
     transition_machines = {t.machine_code for t in dataset.setup_transitions}
 
+    stage1_plan: SchedulePlan | None = None
+    if edd_plan is not None and solver_cfg.use_edd_hint and solver_cfg.max_time_seconds >= 2.0:
+        stage1_plan = _solve_stage1_warm_start(
+            dataset=dataset,
+            effective_config=effective_config,
+            edd_plan=edd_plan,
+            calendars=calendars,
+            tables_by_machine=tables_by_machine,
+            product_by_code=product_by_code,
+            routings_by_product=routings_by_product,
+            caps_by_key=caps_by_key,
+            transition_lookup=transition_lookup,
+            transition_machines=transition_machines,
+            stage1_time=solver_cfg.max_time_seconds * 0.5,
+            num_workers=solver_cfg.num_workers,
+        )
+
+    best_hint_plan: SchedulePlan | None = None
+    if edd_plan is not None and stage1_plan is not None:
+        best_hint_plan = stage1_plan if _plan_rank(stage1_plan) < _plan_rank(edd_plan) else edd_plan
+    else:
+        best_hint_plan = stage1_plan if stage1_plan is not None else edd_plan
+
     ops: list[tuple[Order, ProductRoutingStep]] = []
     op_index_by_key: dict[tuple[str, int], int] = {}
     for order in sorted(dataset.orders, key=lambda o: o.order_no):
@@ -240,6 +672,7 @@ def solve_cpsat(
         eligible_caps = caps_by_key.get(cap_key, [])
         curr_pc = product_by_code[order_obj.product_code].pattern_color_key
 
+        pre_cands: list[_PreCandidate] = []
         for cap_item in eligible_caps:
             m_code = cap_item.machine_code
             tables = tables_by_machine[m_code]
@@ -270,33 +703,81 @@ def solve_cpsat(
             max_dur = max_setup + proc_min
             if min_dur > tables.total_work:
                 continue
+            pre_cands.append(
+                _PreCandidate(cap=cap_item, proc_min=proc_min, min_dur=min_dur, max_dur=max_dur)
+            )
 
-            x_var = model.new_bool_var(f"x_{op_idx}_{m_code}")
-            ws_var = model.new_int_var(0, tables.total_work - min_dur, f"ws_{op_idx}_{m_code}")
-            we_var = model.new_int_var(min_dur, tables.total_work, f"we_{op_idx}_{m_code}")
-            if min_dur == max_dur:
-                dur_var: cp_model.IntVar | int = min_dur
-            else:
-                dur_var = model.new_int_var(
-                    min_dur, min(max_dur, tables.total_work), f"dur_{op_idx}_{m_code}"
-                )
+        if not pre_cands:
+            return CpSatSolveResult(
+                status="INFEASIBLE",
+                plan=None,
+                solve_time_seconds=time.perf_counter() - total_start,
+                objective_value=None,
+                best_objective_bound=None,
+            )
 
+        cal_signatures = {calendars[pc.cap.machine_code].intervals for pc in pre_cands}
+        use_shared_calendar = len(cal_signatures) == 1 and len(pre_cands) > 1
+        shared_ws: cp_model.IntVar | None = None
+        shared_we: cp_model.IntVar | None = None
+
+        if use_shared_calendar:
+            first_tables = tables_by_machine[pre_cands[0].cap.machine_code]
+            min_dur_all = min(pc.min_dur for pc in pre_cands)
+            shared_ws = model.new_int_var(
+                0, first_tables.total_work - min_dur_all, f"op_ws_{op_idx}"
+            )
+            shared_we = model.new_int_var(min_dur_all, first_tables.total_work, f"op_we_{op_idx}")
             _link_working_to_wall_clock(
                 model,
-                tables,
-                ws_var,
-                we_var,
+                first_tables,
+                shared_ws,
+                shared_we,
                 op_setup_start[op_idx],
                 op_end[op_idx],
-                x_var,
-                prefix=f"op{op_idx}_{m_code}",
+                None,
+                prefix=f"op{op_idx}_shared",
             )
+
+        for pc_item in pre_cands:
+            m_code = pc_item.cap.machine_code
+            tables = tables_by_machine[m_code]
+            x_var = model.new_bool_var(f"x_{op_idx}_{m_code}")
+            ws_var = model.new_int_var(
+                0, tables.total_work - pc_item.min_dur, f"ws_{op_idx}_{m_code}"
+            )
+            we_var = model.new_int_var(
+                pc_item.min_dur, tables.total_work, f"we_{op_idx}_{m_code}"
+            )
+            if pc_item.min_dur == pc_item.max_dur:
+                dur_var: cp_model.IntVar | int = pc_item.min_dur
+            else:
+                dur_var = model.new_int_var(
+                    pc_item.min_dur,
+                    min(pc_item.max_dur, tables.total_work),
+                    f"dur_{op_idx}_{m_code}",
+                )
+
+            if shared_ws is not None and shared_we is not None:
+                model.add(ws_var == shared_ws).only_enforce_if(x_var)
+                model.add(we_var == shared_we).only_enforce_if(x_var)
+            else:
+                _link_working_to_wall_clock(
+                    model,
+                    tables,
+                    ws_var,
+                    we_var,
+                    op_setup_start[op_idx],
+                    op_end[op_idx],
+                    x_var,
+                    prefix=f"op{op_idx}_{m_code}",
+                )
 
             cand = _CandidateVars(
                 op_idx=op_idx,
                 machine_code=m_code,
-                cap=cap_item,
-                proc_min=proc_min,
+                cap=pc_item.cap,
+                proc_min=pc_item.proc_min,
                 x=x_var,
                 ws=ws_var,
                 we=we_var,
@@ -304,15 +785,6 @@ def solve_cpsat(
             )
             candidates_by_op[op_idx].append(cand)
             candidates_by_machine[m_code].append(cand)
-
-        if not candidates_by_op[op_idx]:
-            return CpSatSolveResult(
-                status="INFEASIBLE",
-                plan=None,
-                solve_time_seconds=0.0,
-                objective_value=None,
-                best_objective_bound=None,
-            )
 
         model.add_exactly_one([c.x for c in candidates_by_op[op_idx]])
 
@@ -387,7 +859,6 @@ def solve_cpsat(
             for cand in machine_cands:
                 model.add(cand.we == cand.ws + cand.dur).only_enforce_if(cand.x)
 
-    # Route precedence + min_wait_minutes
     order_last_op_idx: dict[str, int] = {}
     for order_obj in dataset.orders:
         steps = routings_by_product[order_obj.product_code]
@@ -399,7 +870,6 @@ def solve_cpsat(
             (order_obj.order_no, steps[-1].sequence_no)
         ]
 
-    # MVP Objective: lexicographic (1) weighted lateness, (2) makespan
     late_vars: list[cp_model.IntVar] = []
     late_weights: list[int] = []
     order_end_vars: list[cp_model.IntVar] = []
@@ -422,49 +892,58 @@ def solve_cpsat(
         cp_model.LinearExpr.weighted_sum([*late_vars, makespan_var], [*late_weights, 1])
     )
 
-    # Warm-start hints from EDD schedule
-    if edd_plan is not None and solver_cfg.use_edd_hint:
-        edd_op_by_key = {(op.order_no, op.sequence_no): op for op in edd_plan.operations}
-        edd_seq_by_machine: dict[str, list[int]] = defaultdict(list)
-        for edd_op in sorted(
-            edd_plan.operations, key=lambda o: (o.setup_start_minute, o.end_minute)
+    if best_hint_plan is not None and solver_cfg.use_edd_hint:
+        hint_op_by_key = {(op.order_no, op.sequence_no): op for op in best_hint_plan.operations}
+        hint_seq_by_machine: dict[str, list[int]] = defaultdict(list)
+        for hint_op in sorted(
+            best_hint_plan.operations, key=lambda o: (o.setup_start_minute, o.end_minute)
         ):
-            op_idx = op_index_by_key[(edd_op.order_no, edd_op.sequence_no)]
-            edd_seq_by_machine[edd_op.machine_code].append(op_idx)
+            op_idx = op_index_by_key[(hint_op.order_no, hint_op.sequence_no)]
+            hint_seq_by_machine[hint_op.machine_code].append(op_idx)
 
         for op_idx, (order_obj, step_obj) in enumerate(ops):
-            edd_op = edd_op_by_key[(order_obj.order_no, step_obj.sequence_no)]
-            model.add_hint(op_setup_start[op_idx], edd_op.setup_start_minute)
-            model.add_hint(op_end[op_idx], edd_op.end_minute)
-            cal = calendars[edd_op.machine_code]
-            ws_val = cal.working_minutes_between(0, edd_op.setup_start_minute)
-            we_val = cal.working_minutes_between(0, edd_op.end_minute)
+            hint_op = hint_op_by_key[(order_obj.order_no, step_obj.sequence_no)]
+            model.add_hint(op_setup_start[op_idx], hint_op.setup_start_minute)
+            model.add_hint(op_end[op_idx], hint_op.end_minute)
+            cal = calendars[hint_op.machine_code]
+            ws_val = cal.working_minutes_between(0, hint_op.setup_start_minute)
+            we_val = cal.working_minutes_between(0, hint_op.end_minute)
             for cand in candidates_by_op[op_idx]:
-                is_chosen = cand.machine_code == edd_op.machine_code
+                is_chosen = cand.machine_code == hint_op.machine_code
                 model.add_hint(cand.x, int(is_chosen))
                 if is_chosen:
                     model.add_hint(cand.ws, ws_val)
                     model.add_hint(cand.we, we_val)
 
         for m_code, (idle_var, arc_lits) in circuit_arcs_by_machine.items():
-            seq = edd_seq_by_machine.get(m_code, [])
+            seq = hint_seq_by_machine.get(m_code, [])
             model.add_hint(idle_var, int(len(seq) == 0))
             path: list[int | None] = [None, *seq, None]
             chosen_pairs = set(pairwise(path))
             for pair, arc_lit in arc_lits.items():
                 model.add_hint(arc_lit, int(pair in chosen_pairs))
 
+    remaining_time = max(0.5, solver_cfg.max_time_seconds - (time.perf_counter() - total_start))
     solver = cp_model.CpSolver()
-    solver.parameters.max_time_in_seconds = solver_cfg.max_time_seconds
+    solver.parameters.max_time_in_seconds = remaining_time
     solver.parameters.num_workers = solver_cfg.num_workers
     status = solver.solve(model)
     status_name = str(solver.status_name(status))
+    total_elapsed = time.perf_counter() - total_start
 
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        if status == cp_model.UNKNOWN and stage1_plan is not None:
+            return CpSatSolveResult(
+                status="FEASIBLE",
+                plan=stage1_plan,
+                solve_time_seconds=total_elapsed,
+                objective_value=None,
+                best_objective_bound=None,
+            )
         return CpSatSolveResult(
             status=status_name,
             plan=None,
-            solve_time_seconds=float(solver.wall_time),
+            solve_time_seconds=total_elapsed,
             objective_value=None,
             best_objective_bound=None,
         )
@@ -517,17 +996,30 @@ def solve_cpsat(
             )
             prev_pc_dec = curr_pc_dec
 
-    plan = build_schedule_plan(
+    full_plan = build_schedule_plan(
         dataset,
         effective_config,
         decoded_ops,
         algorithm="CP-SAT",
         status=status_name,
     )
+    if (
+        status != cp_model.OPTIMAL
+        and stage1_plan is not None
+        and _plan_rank(stage1_plan) < _plan_rank(full_plan)
+    ):
+        return CpSatSolveResult(
+            status="FEASIBLE",
+            plan=stage1_plan,
+            solve_time_seconds=total_elapsed,
+            objective_value=float(solver.objective_value),
+            best_objective_bound=float(solver.best_objective_bound),
+        )
+
     return CpSatSolveResult(
         status=status_name,
-        plan=plan,
-        solve_time_seconds=float(solver.wall_time),
+        plan=full_plan,
+        solve_time_seconds=total_elapsed,
         objective_value=float(solver.objective_value),
         best_objective_bound=float(solver.best_objective_bound),
     )
