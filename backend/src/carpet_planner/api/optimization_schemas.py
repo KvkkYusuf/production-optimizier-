@@ -1,0 +1,76 @@
+"""Pydantic schemas for asynchronous optimization runs and plan assignments."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from decimal import Decimal
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class OptimizationRunCreateRequest(BaseModel):
+    """Validated input boundary for enqueueing an asynchronous CP-SAT optimization run."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    site_id: uuid.UUID
+    plan_name: str = Field(min_length=1, max_length=150)
+    horizon_start: datetime
+    horizon_end: datetime
+    order_ids: list[uuid.UUID] | None = None
+    max_time_seconds: float = Field(default=15.0, ge=1.0, le=300.0)
+    include_downtime: bool = True
+    random_seed: int | None = Field(default=None, ge=0)
+    objective_config: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_request(self) -> OptimizationRunCreateRequest:
+        if not self.plan_name.strip():
+            raise ValueError("plan_name must not be blank")
+        if self.horizon_start.tzinfo is None or self.horizon_start.utcoffset() is None:
+            raise ValueError("horizon_start must include timezone")
+        if self.horizon_end.tzinfo is None or self.horizon_end.utcoffset() is None:
+            raise ValueError("horizon_end must include timezone")
+        if self.horizon_end <= self.horizon_start:
+            raise ValueError("horizon_end must be strictly after horizon_start")
+        return self
+
+
+class OptimizationRunResponse(BaseModel):
+    """Explicit DTO for optimization run status, parameters, and solver diagnostics."""
+
+    id: uuid.UUID
+    plan_id: uuid.UUID | None
+    site_id: uuid.UUID
+    requested_by: uuid.UUID | None
+    solver_name: str
+    solver_version: str | None
+    model_version: str | None
+    random_seed: int | None
+    input_snapshot: dict[str, Any]
+    parameters: dict[str, Any]
+    status: str
+    runtime_seconds: Decimal | None
+    objective_value: Decimal | None
+    lower_bound: Decimal | None
+    gap_percent: Decimal | None
+    infeasibility_report: dict[str, Any] | None
+    created_at: datetime
+    completed_at: datetime | None
+
+
+class PlanAssignmentResponse(BaseModel):
+    """Explicit DTO for persisted operation assignments of a production plan."""
+
+    id: uuid.UUID
+    plan_id: uuid.UUID
+    order_line_id: uuid.UUID
+    product_operation_id: uuid.UUID
+    machine_id: uuid.UUID
+    assigned_quantity: Decimal
+    starts_at: datetime
+    ends_at: datetime
+    setup_minutes: int
+    status: str

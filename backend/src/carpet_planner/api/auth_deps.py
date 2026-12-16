@@ -13,6 +13,7 @@ from carpet_planner.auth.rbac import Principal
 from carpet_planner.auth.service import AuthSettings, resolve_session_principal
 from carpet_planner.auth.tokens import verify_csrf_token
 from carpet_planner.db.base import create_db_engine, create_session_factory
+from carpet_planner.worker.queue import DramatiqOptimizationQueue, OptimizationJobQueue
 
 _UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
@@ -30,6 +31,21 @@ def get_rate_limiter(request: Request) -> LoginRateLimiter:
 def get_import_rate_limiter(request: Request) -> ScopedRateLimiter:
     """Retrieve ScopedRateLimiter for import endpoints from FastAPI application state."""
     return cast(ScopedRateLimiter, request.app.state.import_rate_limiter)
+
+
+def get_optimization_rate_limiter(request: Request) -> ScopedRateLimiter:
+    """Retrieve ScopedRateLimiter for optimization endpoints from FastAPI application state."""
+    return cast(ScopedRateLimiter, request.app.state.optimization_rate_limiter)
+
+
+def get_optimization_queue(request: Request) -> OptimizationJobQueue:
+    """Return configured optimization queue adapter, initializing Dramatiq lazily if needed."""
+    queue = cast(OptimizationJobQueue | None, request.app.state.optimization_queue)
+    if queue is None:
+        factory = cast(sessionmaker[Session] | None, request.app.state.session_factory)
+        queue = DramatiqOptimizationQueue(session_factory=factory)
+        request.app.state.optimization_queue = queue
+    return queue
 
 
 def get_db(request: Request) -> Generator[Session, None, None]:

@@ -18,6 +18,7 @@ from carpet_planner.api.demo_service import (
     run_demo_reschedule,
 )
 from carpet_planner.api.import_routes import router as import_router
+from carpet_planner.api.optimization_routes import router as optimization_router
 from carpet_planner.api.plan_routes import router as plan_router
 from carpet_planner.api.resource_routes import router as resource_router
 from carpet_planner.api.schemas import (
@@ -29,6 +30,7 @@ from carpet_planner.api.schemas import (
 )
 from carpet_planner.auth.rate_limiter import LoginRateLimiter, ScopedRateLimiter
 from carpet_planner.auth.service import AuthSettings
+from carpet_planner.worker.queue import OptimizationJobQueue
 
 _NO_STORE_PREFIXES = ("/api/v1/auth/", "/api/v1/me", "/api/v1/audit-logs")
 
@@ -48,6 +50,8 @@ def create_app(
     auth_settings: AuthSettings | None = None,
     rate_limiter: LoginRateLimiter | None = None,
     import_rate_limiter: ScopedRateLimiter | None = None,
+    optimization_queue: OptimizationJobQueue | None = None,
+    optimization_rate_limiter: ScopedRateLimiter | None = None,
 ) -> FastAPI:
     """Create and configure the FastAPI application instance."""
     resolved_settings = auth_settings if auth_settings is not None else AuthSettings.from_env()
@@ -55,12 +59,19 @@ def create_app(
     resolved_import_limiter = (
         import_rate_limiter if import_rate_limiter is not None else ScopedRateLimiter()
     )
+    resolved_opt_limiter = (
+        optimization_rate_limiter
+        if optimization_rate_limiter is not None
+        else ScopedRateLimiter(max_requests=20, window_seconds=300)
+    )
 
     application = FastAPI(title="Carpet Production Optimizer", version=__version__)
     application.state.session_factory = session_factory
     application.state.auth_settings = resolved_settings
     application.state.rate_limiter = resolved_limiter
     application.state.import_rate_limiter = resolved_import_limiter
+    application.state.optimization_queue = optimization_queue
+    application.state.optimization_rate_limiter = resolved_opt_limiter
 
     application.add_middleware(
         CORSMiddleware,
@@ -88,6 +99,7 @@ def create_app(
 
     application.include_router(auth_router)
     application.include_router(import_router)
+    application.include_router(optimization_router)
     application.include_router(plan_router)
     application.include_router(resource_router)
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import time
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, timedelta
 from itertools import pairwise
@@ -60,6 +61,20 @@ class CpSatSolveResult:
     solve_time_seconds: float
     objective_value: float | None
     best_objective_bound: float | None
+
+
+class _CancelAwareSolutionCallback(cp_model.CpSolverSolutionCallback):
+    """Stop CP-SAT search cleanly when an external cancellation flag becomes true."""
+
+    def __init__(self, cancel_check: Callable[[], bool]) -> None:
+        super().__init__()
+        self._cancel_check = cancel_check
+        self.cancelled = False
+
+    def on_solution_callback(self) -> None:
+        if self._cancel_check():
+            self.cancelled = True
+            self.stop_search()
 
 
 @dataclass(frozen=True)
@@ -556,11 +571,22 @@ def solve_cpsat(
     dataset: PlanningDataset,
     config: ScheduleConfig,
     solver_config: CpSatConfig | None = None,
+    *,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> CpSatSolveResult:
     """Solve multi-machine carpet scheduling using OR-Tools CP-SAT."""
     total_start = time.perf_counter()
     solver_cfg = solver_config if solver_config is not None else CpSatConfig()
     plan_start = config.plan_start_utc.astimezone(UTC)
+
+    if cancel_check is not None and cancel_check():
+        return CpSatSolveResult(
+            status="CANCELLED",
+            plan=None,
+            solve_time_seconds=time.perf_counter() - total_start,
+            objective_value=None,
+            best_objective_bound=None,
+        )
 
     if not dataset.orders:
         empty_plan = build_schedule_plan(
@@ -619,6 +645,14 @@ def solve_cpsat(
 
     stage1_plan: SchedulePlan | None = None
     if edd_plan is not None and solver_cfg.use_edd_hint and solver_cfg.max_time_seconds >= 2.0:
+        if cancel_check is not None and cancel_check():
+            return CpSatSolveResult(
+                status="CANCELLED",
+                plan=None,
+                solve_time_seconds=time.perf_counter() - total_start,
+                objective_value=None,
+                best_objective_bound=None,
+            )
         stage1_plan = _solve_stage1_warm_start(
             dataset=dataset,
             effective_config=effective_config,
@@ -923,13 +957,32 @@ def solve_cpsat(
             for pair, arc_lit in arc_lits.items():
                 model.add_hint(arc_lit, int(pair in chosen_pairs))
 
+    if cancel_check is not None and cancel_check():
+        return CpSatSolveResult(
+            status="CANCELLED",
+            plan=None,
+            solve_time_seconds=time.perf_counter() - total_start,
+            objective_value=None,
+            best_objective_bound=None,
+        )
+
     remaining_time = max(0.5, solver_cfg.max_time_seconds - (time.perf_counter() - total_start))
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = remaining_time
     solver.parameters.num_workers = solver_cfg.num_workers
-    status = solver.solve(model)
+    callback = _CancelAwareSolutionCallback(cancel_check) if cancel_check is not None else None
+    status = solver.solve(model, callback)
     status_name = str(solver.status_name(status))
     total_elapsed = time.perf_counter() - total_start
+
+    if callback is not None and (callback.cancelled or (cancel_check is not None and cancel_check())):
+        return CpSatSolveResult(
+            status="CANCELLED",
+            plan=None,
+            solve_time_seconds=total_elapsed,
+            objective_value=None,
+            best_objective_bound=None,
+        )
 
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         if status == cp_model.UNKNOWN and stage1_plan is not None:

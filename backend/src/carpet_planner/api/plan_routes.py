@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, status
 from sqlalchemy.orm import Session
 
 from carpet_planner.api.auth_deps import CsrfProtectedPrincipal, CurrentPrincipal, DbSession
+from carpet_planner.api.optimization_schemas import PlanAssignmentResponse
 from carpet_planner.api.plan_schemas import (
     PlanActionRequest,
     PlanActivationResponse,
@@ -18,6 +19,7 @@ from carpet_planner.api.plan_schemas import (
 from carpet_planner.audit.service import record_audit_event
 from carpet_planner.auth.rbac import AuthorizationError, Principal
 from carpet_planner.db.models import ProductionPlan
+from carpet_planner.optimization.run_service import list_plan_assignments
 from carpet_planner.planning.lifecycle import (
     InvalidPlanTransitionError,
     PlanStatus,
@@ -154,6 +156,36 @@ def get_plan_detail(
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail="Resource not found") from exc
     return _to_plan_response(plan)
+
+
+@router.get("/{plan_id}/assignments", response_model=list[PlanAssignmentResponse])
+def get_plan_assignments(
+    plan_id: uuid.UUID,
+    principal: CurrentPrincipal,
+    db: DbSession,
+) -> list[PlanAssignmentResponse]:
+    """List scheduled assignments for a plan inside caller's company and site scope."""
+    try:
+        rows = list_plan_assignments(db, principal, plan_id=plan_id)
+    except AuthorizationError as exc:
+        _raise_plan_authz_error(db, principal, exc)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Resource not found") from exc
+    return [
+        PlanAssignmentResponse(
+            id=row.id,
+            plan_id=row.plan_id,
+            order_line_id=row.order_line_id,
+            product_operation_id=row.product_operation_id,
+            machine_id=row.machine_id,
+            assigned_quantity=row.assigned_quantity,
+            starts_at=row.starts_at,
+            ends_at=row.ends_at,
+            setup_minutes=row.setup_minutes,
+            status=row.status,
+        )
+        for row in rows
+    ]
 
 
 @router.post("/{plan_id}/approve", response_model=PlanResponse)
