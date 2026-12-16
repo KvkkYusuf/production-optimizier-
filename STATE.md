@@ -1,11 +1,12 @@
 # Durum (en fazla 30 satır)
-- Aktif kart: S2.2
-- Son tamamlanan: S2.1 (makine takvimi + EDD planlayıcı + bağımsız çizelge doğrulayıcı)
+- Aktif kart: S2.3
+- Son tamamlanan: S2.2 (OR-Tools CP-SAT çizelgeleyici: atama, öncelik, vardiya/duruş takvimi, geçiş matrisi)
 - Bekleyen karar: yok (ADR-001/002/003 kabul edildi; Faz 1 S5.2'ye ertelendi)
 - Gerçek fabrika verisi: yok (pilotta S5.2'de alınacak; A aşaması demo verisiyle)
-- EDD demo baz ölçümü (kurgusal veri, arıza hariç):
-  - late_orders=21/26, total_lateness_minutes=44763, weighted_lateness_minutes=115846, total_setup_minutes=3450, makespan_minutes=14499
+- Demo gözlemi (5s sınırıyla, arıza hariç, kurgusal veri):
+  - EDD: weighted_lateness=115846, setup=3450, makespan=14499
+  - CP-SAT (5s): FEASIBLE, weighted_lateness=115846, setup=3450, makespan=14499 (iyileştirme S2.3'te incelenecek)
 - Son test:
-  - `.venv\Scripts\pytest.exe backend/tests -v` -> 20 passed (1.62s)
+  - `.venv\Scripts\pytest.exe backend/tests -v` -> 26 passed (8.13s)
   - `.venv\Scripts\ruff.exe check backend` -> All checks passed!
-  - `.venv\Scripts\mypy.exe --config-file backend/pyproject.toml backend/src` -> Success: no issues found in 14 source files
+  - `.venv\Scripts\mypy.exe --config-file backend/pyproject.toml backend/src` -> Success: no issues found in 15 source files
