@@ -1,12 +1,13 @@
 # Durum (en fazla 30 satır)
-- Aktif kart: S4.5 (B — Pilot hazırlığı: Gizlilik KVKK, veri sözleşmesi, yedekten dönüş)
-- Son tamamlanan: S4.4 (Plan yaşam döngüsü durum makinesi + sürüm numarası + self-approval yasağı + row_version eşzamanlılık + atomik tek aktif plan geçişi + audit)
-- Bekleyen karar: yok (ADR-001/002/003 kabul edildi; Faz 1 S5.2'ye ertelendi)
-- Gerçek fabrika verisi: yok (pilotta S5.2'de alınacak; S4.1–S4.5 bitmeden gerçek veri yok)
-- Son PostgreSQL 17 testi (Docker ephemeral):
-  - `.venv\Scripts\pytest.exe backend/tests/test_migrations.py backend/tests/test_auth_and_tenancy.py backend/tests/test_import_api_pg.py backend/tests/test_plan_approval_pg.py -v` -> 13 passed
-- Son tam paket kontrolü:
-  - `.venv\Scripts\pytest.exe backend/tests -v` -> 60 passed, 11 skipped (TEST_DATABASE_URL olmadan)
+- Aktif kart: S5.1 (C — Pilot: Pilot fabrika bul, demo göster | Yazılı pilot anlaşması)
+- Son tamamlanan: S4.5 (Stage B tamamlandı — KVKK saklama/anonimleştirme, DPA taslağı, olay müdahale runbook'u, hijyen testleri, canlı PG17 yedek/geri yükleme tatbikatı)
+- Bekleyen karar: yok (ADR-001/002/003 kabul edildi; Faz 1 S5.2'de gerçek fabrika verisiyle açılacak)
+- Gerçek fabrika verisi: yok (S5.1 yazılı anlaşma + S5.2 keşif bekleniyor)
+- Son PostgreSQL 17 doğrulaması (Docker ephemeral):
+  - `pytest` (migrations, auth/tenancy, import, plan approval, privacy): **15 passed**
+  - `scripts/backup_restore_drill.py` -> `status: passed` (`alembic_version: 0001_initial_schema`, `table_count: 31`, `dump_bytes: 77903`, `elapsed_seconds: 7.438`)
+- Son tam paket kontrolü (sandboxed):
+  - `.venv\Scripts\pytest.exe backend/tests -v` -> 64 passed, 13 skipped (TEST_DATABASE_URL olmadan)
   - `.venv\Scripts\ruff.exe check backend scripts` -> All checks passed!
-  - `.venv\Scripts\mypy.exe --config-file backend/pyproject.toml backend/src` -> Success: no issues found in 47 source files
+  - `.venv\Scripts\mypy.exe --config-file backend/pyproject.toml backend/src` -> Success: no issues found in 48 source files
   - Frontend (`npm run typecheck`, `npm run test`, `npm run build`) -> 7 passed, build temiz (S4.3 sonrası doğrulandı)
