@@ -1,6 +1,11 @@
 # Durum (en fazla 30 satır)
-- Aktif kart: S1.1
-- Son tamamlanan: demo verisi ve satış odaklı roadmap
-- Bekleyen karar: ADR-001, ADR-002, ADR-003 onayı
-- Gerçek fabrika verisi: yok (pilotta alınacak)
-- Son test: spikes/demo_check.py (demo farkı görülüyor; ürün kodu değil)
+- Aktif kart: S1.2
+- Son tamamlanan: S1.1 (ADR-001/002/003 kabul, backend iskelet, pytest, takvim spike'ı)
+- Bekleyen karar: yok (ADR-001/002/003 kabul edildi; Faz 1 S5.2'ye ertelendi)
+- Gerçek fabrika verisi: yok (pilotta S5.2'de alınacak; A aşaması demo verisiyle)
+- Son test:
+  - `.venv\Scripts\pytest.exe backend/tests -v` -> 7 passed (7.09s)
+  - `.venv\Scripts\python.exe spikes/calendar_spike.py` -> OK makespan (saat): 58
+  - `.venv\Scripts\python.exe spikes/demo_check.py` -> EDD agirlikli=41086 vs CP-SAT agirlikli=22207 (FEASIBLE)
+  - `.venv\Scripts\ruff.exe check backend` -> All checks passed!
+  - `.venv\Scripts\mypy.exe --config-file backend/pyproject.toml backend/src` -> Success: no issues found in 7 source files
