@@ -1,19 +1,23 @@
-"""FastAPI application factory, health endpoint, and demo comparison endpoints."""
+"""FastAPI application factory, health endpoint, auth/tenancy, and demo endpoints."""
 
 from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
+from sqlalchemy.orm import Session, sessionmaker
+from starlette.middleware.base import RequestResponseEndpoint
 
 from carpet_planner import __version__
+from carpet_planner.api.auth_routes import router as auth_router
 from carpet_planner.api.demo_service import (
     get_demo_dataset_summary,
     run_demo_comparison,
     run_demo_reschedule,
 )
+from carpet_planner.api.resource_routes import router as resource_router
 from carpet_planner.api.schemas import (
     DemoCompareRequest,
     DemoCompareResponse,
@@ -21,6 +25,10 @@ from carpet_planner.api.schemas import (
     DemoRescheduleRequest,
     DemoRescheduleResponse,
 )
+from carpet_planner.auth.rate_limiter import LoginRateLimiter
+from carpet_planner.auth.service import AuthSettings
+
+_NO_STORE_PREFIXES = ("/api/v1/auth/", "/api/v1/me", "/api/v1/audit-logs")
 
 
 class HealthResponse(BaseModel):
@@ -32,15 +40,47 @@ class HealthResponse(BaseModel):
     data_disclaimer: str
 
 
-def create_app() -> FastAPI:
+def create_app(
+    *,
+    session_factory: sessionmaker[Session] | None = None,
+    auth_settings: AuthSettings | None = None,
+    rate_limiter: LoginRateLimiter | None = None,
+) -> FastAPI:
     """Create and configure the FastAPI application instance."""
+    resolved_settings = auth_settings if auth_settings is not None else AuthSettings.from_env()
+    resolved_limiter = rate_limiter if rate_limiter is not None else LoginRateLimiter()
+
     application = FastAPI(title="Carpet Production Optimizer", version=__version__)
+    application.state.session_factory = session_factory
+    application.state.auth_settings = resolved_settings
+    application.state.rate_limiter = resolved_limiter
+
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
-        allow_methods=["GET", "POST"],
-        allow_headers=["Content-Type"],
+        allow_origins=list(resolved_settings.allowed_origins),
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
+        allow_headers=["Content-Type", "X-CSRF-Token"],
     )
+
+    @application.middleware("http")
+    async def attach_security_headers(
+        request: Request,
+        call_next: RequestResponseEndpoint,
+    ) -> Response:
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
+        if resolved_settings.cookie_secure:
+            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+        if request.url.path.startswith(_NO_STORE_PREFIXES):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    application.include_router(auth_router)
+    application.include_router(resource_router)
 
     @application.get("/health", response_model=HealthResponse)
     def health() -> HealthResponse:

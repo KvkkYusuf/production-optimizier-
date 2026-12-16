@@ -1,12 +1,11 @@
 # Durum (en fazla 30 satır)
-- Aktif kart: S4.2 (B — Pilot hazırlığı: Login, rol, tesis yetkisi, audit)
-- Son tamamlanan: S4.1 (SQLAlchemy 2.x 30 tablo + Alembic 02/02a migration; PostgreSQL 17 upgrade/downgrade/upgrade ve kısıt testleri geçti)
+- Aktif kart: S4.3 (B — Pilot hazırlığı: Excel/CSV yükleme sihirbazı)
+- Son tamamlanan: S4.2 (Argon2id + sunucu session çerezi + HMAC CSRF + login rate limit + 7-rol RBAC + şirket/tesis izolasyonu + redaksiyonlu append-only audit log)
 - Bekleyen karar: yok (ADR-001/002/003 kabul edildi; Faz 1 S5.2'ye ertelendi)
 - Gerçek fabrika verisi: yok (pilotta S5.2'de alınacak; S4.1–S4.5 bitmeden gerçek veri yok)
 - Son PostgreSQL 17 testi (Docker ephemeral):
-  - `.venv\Scripts\pytest.exe backend/tests/test_migrations.py -v` -> 4 passed (upgrade/downgrade/upgrade + tenant FK + uq_active_plan + uq_capability)
-  - `alembic upgrade head` -> `alembic downgrade base` -> `alembic upgrade head` temiz
+  - `.venv\Scripts\pytest.exe backend/tests/test_migrations.py backend/tests/test_auth_and_tenancy.py -v` -> 9 passed (migration + oturum/CSRF/rate-limit + çapraz tenant/tesis + rol/audit izolasyonu)
 - Son tam paket kontrolü:
-  - `.venv\Scripts\pytest.exe backend/tests -v` -> 39 passed, 2 skipped (TEST_DATABASE_URL olmadan)
+  - `.venv\Scripts\pytest.exe backend/tests -v` -> 45 passed, 7 skipped (TEST_DATABASE_URL olmadan)
   - `.venv\Scripts\ruff.exe check backend scripts` -> All checks passed!
-  - `.venv\Scripts\mypy.exe --config-file backend/pyproject.toml backend/src` -> Success: no issues found in 24 source files
+  - `.venv\Scripts\mypy.exe --config-file backend/pyproject.toml backend/src` -> Success: no issues found in 38 source files
