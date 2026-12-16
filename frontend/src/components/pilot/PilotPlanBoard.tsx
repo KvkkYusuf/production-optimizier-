@@ -1,13 +1,19 @@
-import { useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   activatePlan,
   approvePlan,
   archivePlan,
-  fetchPlanAssignments,
-  type PlanAssignmentDto,
+  fetchPlanComparison,
+  fetchPlanSchedule,
+  getPlanCsvExportUrl,
+  restorePlanAsDraft,
+  type PlanComparisonDto,
   type PlanDto,
+  type PlanScheduleDto,
 } from "../../api/pilotClient";
 import { formatSiteDateTime } from "../../utils/formatters";
+import { PilotGanttChart } from "./PilotGanttChart";
+import { PilotPlanComparePanel } from "./PilotPlanComparePanel";
 
 export interface PilotPlanBoardProps {
   siteTimezone: string;
@@ -16,6 +22,8 @@ export interface PilotPlanBoardProps {
   csrfToken: string;
   onPlansChanged: () => Promise<void>;
   baseUrl?: string;
+  selectedPlanIdOverride?: string | null;
+  onClearPlanSelectionOverride?: () => void;
 }
 
 const PLAN_STATUS_LABELS: Record<PlanDto["status"], string> = {
@@ -26,6 +34,23 @@ const PLAN_STATUS_LABELS: Record<PlanDto["status"], string> = {
   archived: "Arşiv",
 };
 
+function formatSolverBadge(status: string | null): { icon: string; label: string; tone: string } {
+  const normalized = (status ?? "").toUpperCase();
+  if (normalized === "OPTIMAL") {
+    return { icon: "✓", label: "OPTIMAL", tone: "ok" };
+  }
+  if (normalized === "FEASIBLE") {
+    return { icon: "⚠", label: "FEASIBLE", tone: "warn" };
+  }
+  if (normalized === "INFEASIBLE") {
+    return { icon: "✕", label: "INFEASIBLE", tone: "error" };
+  }
+  if (normalized.length > 0) {
+    return { icon: "⚠", label: normalized, tone: "warn" };
+  }
+  return { icon: "—", label: "—", tone: "neutral" };
+}
+
 export function PilotPlanBoard({
   siteTimezone,
   plans,
@@ -33,17 +58,26 @@ export function PilotPlanBoard({
   csrfToken,
   onPlansChanged,
   baseUrl = "",
+  selectedPlanIdOverride = null,
+  onClearPlanSelectionOverride,
 }: PilotPlanBoardProps) {
   const [busyPlanId, setBusyPlanId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null);
-  const [assignments, setAssignments] = useState<PlanAssignmentDto[] | null>(null);
-  const [loadingAssignments, setLoadingAssignments] = useState<boolean>(false);
+  const [scheduleView, setScheduleView] = useState<PlanScheduleDto | null>(null);
+  const [loadingSchedule, setLoadingSchedule] = useState<boolean>(false);
+  const [comparisonView, setComparisonView] = useState<PlanComparisonDto | null>(null);
+  const [loadingComparison, setLoadingComparison] = useState<boolean>(false);
 
   const canApprove = permissions.includes("plans:approve");
   const canActivate = permissions.includes("plans:activate");
   const canCreate = permissions.includes("plans:create");
+
+  const activePlan = useMemo(
+    () => plans.find((p) => p.status === "active") ?? null,
+    [plans],
+  );
 
   const runAction = async (planId: string, actionLabel: string, fn: () => Promise<void>) => {
     setBusyPlanId(planId);
@@ -60,18 +94,46 @@ export function PilotPlanBoard({
     }
   };
 
-  const handleLoadAssignments = async (planId: string) => {
-    setSelectedPlanId(planId);
-    setLoadingAssignments(true);
+  const handleLoadSchedule = useCallback(
+    async (planId: string) => {
+      setSelectedPlanId(planId);
+      setLoadingSchedule(true);
+      setErrorMsg(null);
+      try {
+        const view = await fetchPlanSchedule(planId, baseUrl);
+        setScheduleView(view);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : "Plan çizelgesi yüklenemedi.");
+        setScheduleView(null);
+      } finally {
+        setLoadingSchedule(false);
+      }
+    },
+    [baseUrl],
+  );
+
+  useEffect(() => {
+    if (!selectedPlanIdOverride) {
+      return;
+    }
+    void handleLoadSchedule(selectedPlanIdOverride);
+    onClearPlanSelectionOverride?.();
+  }, [selectedPlanIdOverride, handleLoadSchedule, onClearPlanSelectionOverride]);
+
+  const handleCompareWithActive = async (planId: string) => {
+    if (!activePlan || activePlan.id === planId) {
+      return;
+    }
+    setLoadingComparison(true);
     setErrorMsg(null);
     try {
-      const rows = await fetchPlanAssignments(planId, baseUrl);
-      setAssignments(rows);
+      const result = await fetchPlanComparison(planId, activePlan.id, baseUrl);
+      setComparisonView(result);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Plan atamaları yüklenemedi.");
-      setAssignments(null);
+      setErrorMsg(err instanceof Error ? err.message : "Plan karşılaştırması yüklenemedi.");
+      setComparisonView(null);
     } finally {
-      setLoadingAssignments(false);
+      setLoadingComparison(false);
     }
   };
 
@@ -101,6 +163,7 @@ export function PilotPlanBoard({
                 <th>Durum</th>
                 <th>Çözücü</th>
                 <th>Amaç Değeri</th>
+                <th>Onaylayan / Zaman</th>
                 <th>Satır Sürümü</th>
                 <th>İşlemler</th>
               </tr>
@@ -115,6 +178,12 @@ export function PilotPlanBoard({
                     plan.status === "approved" ||
                     plan.status === "superseded") &&
                   (canApprove || (plan.status === "draft" && canCreate));
+                const showRestore =
+                  canCreate && (plan.status === "superseded" || plan.status === "archived");
+                const showCompare = Boolean(
+                  activePlan && activePlan.id !== plan.id && plan.status !== "active",
+                );
+                const solverBadge = formatSolverBadge(plan.solver_status);
 
                 return (
                   <tr key={plan.id}>
@@ -125,27 +194,68 @@ export function PilotPlanBoard({
                         {PLAN_STATUS_LABELS[plan.status]}
                       </span>
                     </td>
-                    <td>{plan.solver_status ?? "—"}</td>
+                    <td>
+                      {plan.solver_status ? (
+                        <span className={`solver-badge solver-badge-${solverBadge.tone}`}>
+                          {solverBadge.icon} {solverBadge.label}
+                        </span>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
                     <td>{plan.objective_value ?? "—"}</td>
+                    <td>
+                      {plan.approved_at ? (
+                        <div>
+                          <div>{plan.approved_by_name ?? plan.approved_by ?? "Onaylandı"}</div>
+                          <div className="muted">
+                            {formatSiteDateTime(plan.approved_at, siteTimezone)}
+                          </div>
+                        </div>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
                     <td>r{plan.row_version}</td>
                     <td className="pilot-actions-cell">
                       <button
                         type="button"
                         className="btn-secondary"
-                        onClick={() => void handleLoadAssignments(plan.id)}
-                        disabled={loadingAssignments && selectedPlanId === plan.id}
+                        onClick={() => void handleLoadSchedule(plan.id)}
+                        disabled={loadingSchedule && selectedPlanId === plan.id}
                       >
-                        Atamaları Gör
+                        Gantt &amp; Detay
                       </button>
+                      {showCompare && (
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          disabled={loadingComparison}
+                          onClick={() => void handleCompareWithActive(plan.id)}
+                        >
+                          Aktif Planla Karşılaştır
+                        </button>
+                      )}
+                      <a
+                        className="btn-secondary btn-link"
+                        href={getPlanCsvExportUrl(plan.id, baseUrl)}
+                        download
+                      >
+                        CSV İndir
+                      </a>
                       {showApprove && (
                         <button
                           type="button"
                           className="btn-primary"
                           disabled={isBusy}
                           onClick={() =>
-                            void runAction(plan.id, `${plan.plan_name} (v${plan.version_no}) onaylandı.`, async () => {
-                              await approvePlan(plan.id, plan.row_version, csrfToken, baseUrl);
-                            })
+                            void runAction(
+                              plan.id,
+                              `${plan.plan_name} (v${plan.version_no}) onaylandı.`,
+                              async () => {
+                                await approvePlan(plan.id, plan.row_version, csrfToken, baseUrl);
+                              },
+                            )
                           }
                         >
                           Onayla
@@ -169,15 +279,37 @@ export function PilotPlanBoard({
                           Aktif Plan Yap
                         </button>
                       )}
+                      {showRestore && (
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          disabled={isBusy}
+                          onClick={() =>
+                            void runAction(
+                              plan.id,
+                              `${plan.plan_name} (v${plan.version_no}) yeni taslak olarak geri yüklendi.`,
+                              async () => {
+                                await restorePlanAsDraft(plan.id, csrfToken, baseUrl);
+                              },
+                            )
+                          }
+                        >
+                          Taslak Olarak Geri Yükle
+                        </button>
+                      )}
                       {showArchive && (
                         <button
                           type="button"
                           className="btn-secondary"
                           disabled={isBusy}
                           onClick={() =>
-                            void runAction(plan.id, `${plan.plan_name} (v${plan.version_no}) arşivlendi.`, async () => {
-                              await archivePlan(plan.id, plan.row_version, csrfToken, baseUrl);
-                            })
+                            void runAction(
+                              plan.id,
+                              `${plan.plan_name} (v${plan.version_no}) arşivlendi.`,
+                              async () => {
+                                await archivePlan(plan.id, plan.row_version, csrfToken, baseUrl);
+                              },
+                            )
                           }
                         >
                           Arşivle
@@ -192,44 +324,20 @@ export function PilotPlanBoard({
         </div>
       )}
 
+      {loadingComparison && <p className="muted">Plan karşılaştırması yükleniyor...</p>}
+      {!loadingComparison && comparisonView && (
+        <PilotPlanComparePanel
+          comparison={comparisonView}
+          siteTimezone={siteTimezone}
+          onClose={() => setComparisonView(null)}
+        />
+      )}
+
       {selectedPlanId && (
         <div className="pilot-assignments-box">
-          <h4>Plan Atamaları ({selectedPlanId})</h4>
-          {loadingAssignments && <p>Atamalar yükleniyor...</p>}
-          {!loadingAssignments && assignments && assignments.length === 0 && (
-            <p className="muted">Bu plan için atama satırı bulunmuyor.</p>
-          )}
-          {!loadingAssignments && assignments && assignments.length > 0 && (
-            <div className="table-scroll">
-              <table className="pilot-table">
-                <thead>
-                  <tr>
-                    <th>Makine ID</th>
-                    <th>Sipariş Kalemi ID</th>
-                    <th>Operasyon ID</th>
-                    <th>Miktar</th>
-                    <th>Başlangıç ({siteTimezone})</th>
-                    <th>Bitiş ({siteTimezone})</th>
-                    <th>Hazırlık (dk)</th>
-                    <th>Durum</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {assignments.map((row) => (
-                    <tr key={row.id}>
-                      <td>{row.machine_id}</td>
-                      <td>{row.order_line_id}</td>
-                      <td>{row.product_operation_id}</td>
-                      <td>{row.assigned_quantity}</td>
-                      <td>{formatSiteDateTime(row.starts_at, siteTimezone)}</td>
-                      <td>{formatSiteDateTime(row.ends_at, siteTimezone)}</td>
-                      <td>{row.setup_minutes}</td>
-                      <td>{row.status}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+          {loadingSchedule && <p>Gantt çizelgesi ve atamalar yükleniyor...</p>}
+          {!loadingSchedule && scheduleView && scheduleView.plan.id === selectedPlanId && (
+            <PilotGanttChart schedule={scheduleView} siteTimezone={siteTimezone} />
           )}
         </div>
       )}

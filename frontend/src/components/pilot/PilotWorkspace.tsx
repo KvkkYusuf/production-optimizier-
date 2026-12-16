@@ -13,13 +13,25 @@ import {
 } from "../../api/pilotClient";
 import { ImportWizard } from "../ImportWizard";
 import { PilotExecutionPanel } from "./PilotExecutionPanel";
+import { PilotIntegrationsPanel } from "./PilotIntegrationsPanel";
 import { PilotInventoryPanel } from "./PilotInventoryPanel";
 import { PilotLoginForm } from "./PilotLoginForm";
+import { PilotMlPanel } from "./PilotMlPanel";
+import { PilotOpsPanel } from "./PilotOpsPanel";
 import { PilotOptimizationPanel } from "./PilotOptimizationPanel";
 import { PilotPlanBoard } from "./PilotPlanBoard";
 import { PilotReschedulePanel } from "./PilotReschedulePanel";
 
-type PilotTab = "plans" | "optimize" | "reschedule" | "execution" | "inventory" | "import";
+type PilotTab =
+  | "plans"
+  | "optimize"
+  | "reschedule"
+  | "execution"
+  | "inventory"
+  | "ml"
+  | "integrations"
+  | "ops"
+  | "import";
 
 export interface PilotWorkspaceProps {
   baseUrl?: string;
@@ -38,6 +50,7 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
   const [plans, setPlans] = useState<PlanDto[]>([]);
   const [runs, setRuns] = useState<OptimizationRunDto[]>([]);
   const [activeTab, setActiveTab] = useState<PilotTab>("plans");
+  const [focusedPlanId, setFocusedPlanId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const loadSiteResources = useCallback(
@@ -245,6 +258,33 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
             <button
               type="button"
               role="tab"
+              aria-selected={activeTab === "ml"}
+              className={`btn-tab ${activeTab === "ml" ? "tab-active" : ""}`}
+              onClick={() => setActiveTab("ml")}
+            >
+              ML Tahmin & Drift
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "integrations"}
+              className={`btn-tab ${activeTab === "integrations" ? "tab-active" : ""}`}
+              onClick={() => setActiveTab("integrations")}
+            >
+              OT / ERP İzleme
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "ops"}
+              className={`btn-tab ${activeTab === "ops" ? "tab-active" : ""}`}
+              onClick={() => setActiveTab("ops")}
+            >
+              Sistem & SLO
+            </button>
+            <button
+              type="button"
+              role="tab"
               aria-selected={activeTab === "import"}
               className={`btn-tab ${activeTab === "import" ? "tab-active" : ""}`}
               onClick={() => setActiveTab("import")}
@@ -261,6 +301,8 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
               csrfToken={session.csrfToken}
               onPlansChanged={() => loadSiteResources(selectedSite.id)}
               baseUrl={baseUrl}
+              selectedPlanIdOverride={focusedPlanId}
+              onClearPlanSelectionOverride={() => setFocusedPlanId(null)}
             />
           )}
 
@@ -272,6 +314,10 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
               permissions={session.user.permissions}
               csrfToken={session.csrfToken}
               onRunsChanged={() => loadSiteResources(selectedSite.id)}
+              onOpenPlan={(planId) => {
+                setFocusedPlanId(planId);
+                setActiveTab("plans");
+              }}
               baseUrl={baseUrl}
             />
           )}
@@ -305,6 +351,34 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
               siteTimezone={selectedSite.timezone}
               permissions={session.user.permissions}
               csrfToken={session.csrfToken}
+              baseUrl={baseUrl}
+            />
+          )}
+
+          {activeTab === "ml" && (
+            <PilotMlPanel
+              siteId={selectedSite.id}
+              siteTimezone={selectedSite.timezone}
+              permissions={session.user.permissions}
+              csrfToken={session.csrfToken}
+              baseUrl={baseUrl}
+            />
+          )}
+
+          {activeTab === "integrations" && (
+            <PilotIntegrationsPanel
+              siteId={selectedSite.id}
+              siteTimezone={selectedSite.timezone}
+              permissions={session.user.permissions}
+              csrfToken={session.csrfToken}
+              baseUrl={baseUrl}
+            />
+          )}
+
+          {activeTab === "ops" && (
+            <PilotOpsPanel
+              siteTimezone={selectedSite.timezone}
+              permissions={session.user.permissions}
               baseUrl={baseUrl}
             />
           )}

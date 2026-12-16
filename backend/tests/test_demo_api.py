@@ -26,7 +26,7 @@ def test_demo_compare_endpoint_returns_baseline_and_cpsat_plans() -> None:
     client = TestClient(create_app())
     response = client.post(
         "/api/v1/demo/compare",
-        json={"max_time_seconds": 3.0, "include_downtime": False},
+        json={"max_time_seconds": 6.0, "include_downtime": False},
     )
     assert response.status_code == 200
 

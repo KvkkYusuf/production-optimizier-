@@ -2,23 +2,33 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from typing import NoReturn
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Response, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from carpet_planner.api.auth_deps import CsrfProtectedPrincipal, CurrentPrincipal, DbSession
 from carpet_planner.api.optimization_schemas import PlanAssignmentResponse
 from carpet_planner.api.plan_schemas import (
+    EnrichedPlanAssignmentResponse,
     PlanActionRequest,
     PlanActivationResponse,
+    PlanComparisonDiffItemResponse,
+    PlanComparisonKpiDeltaResponse,
+    PlanComparisonResponse,
     PlanCreateRequest,
+    PlanKpiSummaryResponse,
+    PlanMachineRowResponse,
     PlanResponse,
+    PlanRestoreRequest,
+    PlanScheduleResponse,
 )
 from carpet_planner.audit.service import record_audit_event
 from carpet_planner.auth.rbac import AuthorizationError, Principal
-from carpet_planner.db.models import ProductionPlan
+from carpet_planner.db.models import ProductionPlan, User
 from carpet_planner.optimization.run_service import list_plan_assignments
 from carpet_planner.planning.lifecycle import (
     InvalidPlanTransitionError,
@@ -35,12 +45,39 @@ from carpet_planner.planning.plan_service import (
     get_plan,
     list_plans,
 )
+from carpet_planner.planning.schedule_view import (
+    PlanKpiSummary,
+    build_plan_schedule_view,
+    compare_plans,
+    render_plan_schedule_csv,
+    restore_plan_as_draft,
+)
 from carpet_planner.tenancy.service import ConflictError, NotFoundError
 
 router = APIRouter(prefix="/api/v1/plans", tags=["plans"])
 
 
-def _to_plan_response(plan: ProductionPlan) -> PlanResponse:
+def _resolve_user_names(
+    db: Session,
+    plans: list[ProductionPlan],
+) -> dict[uuid.UUID, str]:
+    user_ids = {
+        uid
+        for plan in plans
+        for uid in (plan.created_by, plan.approved_by)
+        if uid is not None
+    }
+    if not user_ids:
+        return {}
+    rows = db.execute(select(User.id, User.full_name).where(User.id.in_(user_ids))).all()
+    return {row[0]: row[1] for row in rows}
+
+
+def _to_plan_response(
+    plan: ProductionPlan,
+    user_names: dict[uuid.UUID, str] | None = None,
+) -> PlanResponse:
+    names = user_names or {}
     return PlanResponse(
         id=plan.id,
         site_id=plan.site_id,
@@ -54,9 +91,24 @@ def _to_plan_response(plan: ProductionPlan) -> PlanResponse:
         solver_status=plan.solver_status,
         objective_value=plan.objective_value,
         created_by=plan.created_by,
+        created_by_name=names.get(plan.created_by) if plan.created_by is not None else None,
         approved_by=plan.approved_by,
+        approved_by_name=names.get(plan.approved_by) if plan.approved_by is not None else None,
         approved_at=plan.approved_at,
         created_at=plan.created_at,
+    )
+
+
+def _to_kpi_response(kpis: PlanKpiSummary) -> PlanKpiSummaryResponse:
+    return PlanKpiSummaryResponse(
+        assignment_count=kpis.assignment_count,
+        order_count=kpis.order_count,
+        machine_count=kpis.machine_count,
+        late_orders_count=kpis.late_orders_count,
+        total_tardiness_minutes=kpis.total_tardiness_minutes,
+        total_setup_minutes=kpis.total_setup_minutes,
+        total_processing_minutes=kpis.total_processing_minutes,
+        makespan_minutes=kpis.makespan_minutes,
     )
 
 
@@ -93,7 +145,8 @@ def get_plans(
         plans = list_plans(db, principal, site_id=site_id, status=plan_status)
     except AuthorizationError as exc:
         _raise_plan_authz_error(db, principal, exc, target_site_id=site_id)
-    return [_to_plan_response(plan) for plan in plans]
+    names = _resolve_user_names(db, plans)
+    return [_to_plan_response(plan, names) for plan in plans]
 
 
 @router.post("", response_model=PlanResponse, status_code=status.HTTP_201_CREATED)
@@ -123,7 +176,7 @@ def post_plan(
         raise HTTPException(status_code=409, detail="Resource conflict") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return _to_plan_response(plan)
+    return _to_plan_response(plan, _resolve_user_names(db, [plan]))
 
 
 @router.get("/active", response_model=PlanResponse)
@@ -139,7 +192,7 @@ def get_site_active_plan(
         _raise_plan_authz_error(db, principal, exc, target_site_id=site_id)
     if plan is None:
         raise HTTPException(status_code=404, detail="No active production plan found")
-    return _to_plan_response(plan)
+    return _to_plan_response(plan, _resolve_user_names(db, [plan]))
 
 
 @router.get("/{plan_id}", response_model=PlanResponse)
@@ -155,7 +208,7 @@ def get_plan_detail(
         _raise_plan_authz_error(db, principal, exc)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail="Resource not found") from exc
-    return _to_plan_response(plan)
+    return _to_plan_response(plan, _resolve_user_names(db, [plan]))
 
 
 @router.get("/{plan_id}/assignments", response_model=list[PlanAssignmentResponse])
@@ -216,7 +269,7 @@ def post_approve_plan(
         ) from exc
     except InvalidPlanTransitionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return _to_plan_response(plan)
+    return _to_plan_response(plan, _resolve_user_names(db, [plan]))
 
 
 @router.post("/{plan_id}/activate", response_model=PlanActivationResponse)
@@ -248,7 +301,7 @@ def post_activate_plan(
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail="Resource conflict") from exc
     return PlanActivationResponse(
-        plan=_to_plan_response(result.plan),
+        plan=_to_plan_response(result.plan, _resolve_user_names(db, [result.plan])),
         superseded_plan_id=result.superseded_plan_id,
     )
 
@@ -279,4 +332,189 @@ def post_archive_plan(
         ) from exc
     except InvalidPlanTransitionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return _to_plan_response(plan)
+    return _to_plan_response(plan, _resolve_user_names(db, [plan]))
+
+
+@router.get("/{plan_id}/schedule", response_model=PlanScheduleResponse)
+def get_plan_schedule(
+    plan_id: uuid.UUID,
+    principal: CurrentPrincipal,
+    db: DbSession,
+) -> PlanScheduleResponse:
+    """Return enriched assignments, machine rows, KPIs, and constraints for Pilot Gantt."""
+    try:
+        view = build_plan_schedule_view(db, principal, plan_id=plan_id)
+    except AuthorizationError as exc:
+        _raise_plan_authz_error(db, principal, exc)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Resource not found") from exc
+
+    user_names: dict[uuid.UUID, str] = {}
+    if view.plan.created_by is not None and view.created_by_name is not None:
+        user_names[view.plan.created_by] = view.created_by_name
+    if view.plan.approved_by is not None and view.approved_by_name is not None:
+        user_names[view.plan.approved_by] = view.approved_by_name
+
+    return PlanScheduleResponse(
+        plan=_to_plan_response(view.plan, user_names),
+        site_timezone=view.site_timezone,
+        kpis=_to_kpi_response(view.kpis),
+        machines=[
+            PlanMachineRowResponse(
+                machine_id=m.machine_id,
+                machine_code=m.machine_code,
+                machine_name=m.machine_name,
+                machine_type=m.machine_type,
+                machine_group_code=m.machine_group_code,
+                assignment_count=m.assignment_count,
+                total_processing_minutes=m.total_processing_minutes,
+                total_setup_minutes=m.total_setup_minutes,
+            )
+            for m in view.machines
+        ],
+        assignments=[
+            EnrichedPlanAssignmentResponse(
+                id=a.id,
+                plan_id=a.plan_id,
+                order_id=a.order_id,
+                order_no=a.order_no,
+                customer_name=a.customer_name,
+                order_priority=a.order_priority,
+                requested_due_at=a.requested_due_at,
+                order_line_id=a.order_line_id,
+                line_no=a.line_no,
+                product_id=a.product_id,
+                product_code=a.product_code,
+                product_name=a.product_name,
+                product_operation_id=a.product_operation_id,
+                sequence_no=a.sequence_no,
+                operation_code=a.operation_code,
+                operation_name=a.operation_name,
+                machine_id=a.machine_id,
+                machine_code=a.machine_code,
+                machine_name=a.machine_name,
+                machine_type=a.machine_type,
+                machine_group_code=a.machine_group_code,
+                assigned_quantity=a.assigned_quantity,
+                starts_at=a.starts_at,
+                ends_at=a.ends_at,
+                duration_minutes=a.duration_minutes,
+                setup_minutes=a.setup_minutes,
+                tardiness_minutes=a.tardiness_minutes,
+                is_late=a.is_late,
+                status=a.status,
+            )
+            for a in view.assignments
+        ],
+        constraints_applied=view.constraints_applied,
+        assumptions_and_warnings=view.assumptions_and_warnings,
+    )
+
+
+@router.get("/{plan_id}/compare", response_model=PlanComparisonResponse)
+def get_plan_comparison(
+    plan_id: uuid.UUID,
+    principal: CurrentPrincipal,
+    db: DbSession,
+    baseline_plan_id: uuid.UUID | None = None,
+) -> PlanComparisonResponse:
+    """Compare a plan against a baseline plan (defaults to site's active plan)."""
+    try:
+        comp = compare_plans(
+            db,
+            principal,
+            candidate_plan_id=plan_id,
+            baseline_plan_id=baseline_plan_id,
+        )
+    except AuthorizationError as exc:
+        _raise_plan_authz_error(db, principal, exc)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Resource not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    names = _resolve_user_names(db, [comp.baseline_plan, comp.candidate_plan])
+    return PlanComparisonResponse(
+        baseline_plan=_to_plan_response(comp.baseline_plan, names),
+        candidate_plan=_to_plan_response(comp.candidate_plan, names),
+        site_timezone=comp.site_timezone,
+        baseline_kpis=_to_kpi_response(comp.baseline_kpis),
+        candidate_kpis=_to_kpi_response(comp.candidate_kpis),
+        kpi_delta=PlanComparisonKpiDeltaResponse(
+            late_orders_delta=comp.kpi_delta.late_orders_delta,
+            total_tardiness_minutes_delta=comp.kpi_delta.total_tardiness_minutes_delta,
+            total_setup_minutes_delta=comp.kpi_delta.total_setup_minutes_delta,
+            makespan_minutes_delta=comp.kpi_delta.makespan_minutes_delta,
+            assignment_count_delta=comp.kpi_delta.assignment_count_delta,
+        ),
+        changed_count=comp.changed_count,
+        unchanged_count=comp.unchanged_count,
+        diffs=[
+            PlanComparisonDiffItemResponse(
+                order_line_id=d.order_line_id,
+                product_operation_id=d.product_operation_id,
+                order_no=d.order_no,
+                product_code=d.product_code,
+                sequence_no=d.sequence_no,
+                operation_name=d.operation_name,
+                change_type=d.change_type,
+                baseline_machine_code=d.baseline_machine_code,
+                candidate_machine_code=d.candidate_machine_code,
+                baseline_starts_at=d.baseline_starts_at,
+                candidate_starts_at=d.candidate_starts_at,
+                baseline_ends_at=d.baseline_ends_at,
+                candidate_ends_at=d.candidate_ends_at,
+                start_delta_minutes=d.start_delta_minutes,
+                end_delta_minutes=d.end_delta_minutes,
+            )
+            for d in comp.diffs
+        ],
+    )
+
+
+@router.post("/{plan_id}/restore-draft", response_model=PlanResponse, status_code=status.HTTP_201_CREATED)
+def post_restore_plan_draft(
+    plan_id: uuid.UUID,
+    principal: CsrfProtectedPrincipal,
+    db: DbSession,
+    payload: PlanRestoreRequest | None = None,
+) -> PlanResponse:
+    """Restore a superseded, archived, or active plan as a new draft version."""
+    try:
+        draft = restore_plan_as_draft(
+            db,
+            principal,
+            source_plan_id=plan_id,
+            plan_name=payload.plan_name if payload is not None else None,
+        )
+    except AuthorizationError as exc:
+        _raise_plan_authz_error(db, principal, exc)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Resource not found") from exc
+    except InvalidPlanTransitionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return _to_plan_response(draft, _resolve_user_names(db, [draft]))
+
+
+@router.get("/{plan_id}/export.csv")
+def export_plan_csv(
+    plan_id: uuid.UUID,
+    principal: CurrentPrincipal,
+    db: DbSession,
+) -> Response:
+    """Export an enriched plan schedule as UTF-8 BOM CSV with formula neutralization."""
+    try:
+        view = build_plan_schedule_view(db, principal, plan_id=plan_id)
+    except AuthorizationError as exc:
+        _raise_plan_authz_error(db, principal, exc)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Resource not found") from exc
+
+    csv_content = render_plan_schedule_csv(view)
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "_", view.plan.plan_name).strip("_") or "plan"
+    filename = f"{slug}_v{view.plan.version_no}.csv"
+    return Response(
+        content=csv_content.encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )

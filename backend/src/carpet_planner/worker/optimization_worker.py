@@ -22,7 +22,11 @@ from carpet_planner.db.models import (
     User,
     UserSite,
 )
-from carpet_planner.optimization.cpsat_scheduler import CpSatConfig, solve_cpsat
+from carpet_planner.optimization.cpsat_scheduler import (
+    VALID_OBJECTIVE_MODES,
+    CpSatConfig,
+    solve_cpsat,
+)
 from carpet_planner.optimization.db_loader import (
     IncompleteOptimizationDataError,
     load_site_planning_context,
@@ -194,7 +198,11 @@ def execute_optimization_run(
         horizon_days=horizon_days,
         include_downtime=include_downtime,
     )
-    solver_cfg = CpSatConfig(max_time_seconds=max_time_seconds)
+    raw_obj_cfg = params.get("objective_config")
+    objective_config = dict(raw_obj_cfg) if isinstance(raw_obj_cfg, dict) else {}
+    raw_mode = objective_config.get("objective_mode")
+    objective_mode = str(raw_mode) if raw_mode in VALID_OBJECTIVE_MODES else "tardiness_first"
+    solver_cfg = CpSatConfig(max_time_seconds=max_time_seconds, objective_mode=objective_mode)
     result = solve_cpsat(
         ctx.dataset,
         schedule_cfg,
