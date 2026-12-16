@@ -1,13 +1,22 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  AuditLogDto,
+  DurationModelEvaluationDto,
+  DurationPredictionDto,
   LoginResponseDto,
+  MachineEventDto,
+  MachineFreshnessDto,
+  OpsMetricsDto,
   OptimizationRunDto,
   OrderDto,
   PlanComparisonDto,
   PlanDto,
   PlanScheduleDto,
+  ReconciliationReportDto,
   SiteDto,
+  SiteMlPredictionOptionsDto,
+  TelemetryBatchIngestDto,
 } from "../../api/pilotClient";
 import { PilotWorkspace } from "./PilotWorkspace";
 
@@ -1087,5 +1096,411 @@ describe("PilotWorkspace", () => {
     expect(postedRunBodies).toHaveLength(1);
     expect(postedRunBodies[0]?.order_ids).toEqual(["ord-501"]);
     expect(postedRunBodies[0]?.objective_config).toEqual({ objective_mode: "makespan_first" });
+  });
+
+  it("renders Phase 7 ML readiness, drift, dropdown options, and predicts duration with CSRF", async () => {
+    const evalPayload: DurationModelEvaluationDto = {
+      model_version: "ridge_v1",
+      ready: true,
+      model_beats_baseline: true,
+      recommended_mode: "ml_duration_model",
+      readiness: {
+        ready: true,
+        total_records: 40,
+        usable_records: 38,
+        missing_timestamp_count: 1,
+        invalid_duration_count: 1,
+        missing_rate_count: 0,
+        distinct_machines: 2,
+        distinct_products: 3,
+        span_days: 24.5,
+        blocking_reasons: [],
+      },
+      train_count: 24,
+      validation_count: 7,
+      test_count: 7,
+      baseline_test_metrics: {
+        sample_count: 7,
+        mae_minutes: 28.4,
+        rmse_minutes: 34.1,
+        bias_minutes: -6.2,
+      },
+      ml_test_metrics: {
+        sample_count: 7,
+        mae_minutes: 14.2,
+        rmse_minutes: 18.0,
+        bias_minutes: 1.1,
+      },
+      mae_improvement_ratio: 0.5,
+      uncertainty_half_width_minutes: 19.5,
+      drift: {
+        status: "healthy",
+        recent_sample_count: 10,
+        validation_mae_minutes: 15.0,
+        recent_mae_minutes: 14.8,
+        mae_ratio: 0.99,
+        mean_bias_minutes: 0.8,
+      },
+    };
+
+    const optionsPayload: SiteMlPredictionOptionsDto = {
+      machines: [{ id: "m-l01", code: "L01", name: "Dokuma Tezgah 1" }],
+      products: [{ id: "p-01", code: "HALI-01", name: "Klasik Halı", base_uom: "m2" }],
+      operations: [{ id: "op-weave", code: "WEAVE", name: "Dokuma" }],
+      capabilities: [
+        {
+          machine_id: "m-l01",
+          product_id: "p-01",
+          operation_id: "op-weave",
+          rate_per_hour: 50,
+          setup_time_minutes: 15,
+        },
+      ],
+    };
+
+    const predPayload: DurationPredictionDto = {
+      source: "ml_ridge_v1",
+      point_minutes: 145.5,
+      lower_minutes: 126.0,
+      upper_minutes: 165.0,
+      standard_baseline_minutes: 135.0,
+      fallback_reason: null,
+      model_version: "ridge_v1",
+      recommended_mode: "ml_duration_model",
+    };
+
+    let predictCsrf = "";
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const headers = (init?.headers as Record<string, string> | undefined) ?? {};
+      if (url.endsWith("/api/v1/me")) {
+        return makeJsonResponse({
+          user: {
+            user_id: "u-planner",
+            company_id: "comp-a",
+            email: "planner@a.example",
+            full_name: "Ayşe Planlamacı",
+            role: "planner",
+            site_ids: [SITE_A1.id],
+            permissions: ["sites:read", "plans:read", "plans:create"],
+          },
+          csrf_token: "csrf-ml-tok",
+        });
+      }
+      if (url.endsWith("/api/v1/sites")) {
+        return makeJsonResponse([SITE_A1]);
+      }
+      if (url.includes("/api/v1/plans")) {
+        return makeJsonResponse([]);
+      }
+      if (url.includes("/api/v1/optimization-runs")) {
+        return makeJsonResponse([]);
+      }
+      if (url.includes(`/api/v1/ml/sites/${SITE_A1.id}/duration-readiness`)) {
+        return makeJsonResponse(evalPayload);
+      }
+      if (url.endsWith(`/api/v1/ml/sites/${SITE_A1.id}/prediction-options`)) {
+        return makeJsonResponse(optionsPayload);
+      }
+      if (
+        url.endsWith(`/api/v1/ml/sites/${SITE_A1.id}/predict-duration`) &&
+        init?.method === "POST"
+      ) {
+        predictCsrf = headers["X-CSRF-Token"] ?? "";
+        return makeJsonResponse(predPayload);
+      }
+      return makeJsonResponse({ detail: "Unexpected" }, 500);
+    });
+
+    render(<PilotWorkspace />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "ML Tahmin & Drift" })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("tab", { name: "ML Tahmin & Drift" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("ML Süre Modeli Aktif")).toBeInTheDocument();
+      expect(screen.getByText("Sağlıklı (Healthy)")).toBeInTheDocument();
+      expect(screen.getByText(/38 \/ 40 kayıt/)).toBeInTheDocument();
+      expect(screen.getByText(/Eşleşen kapasite oranı:/)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Süre Tahmini Hesapla" }));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("Süre Tahmin Sonucu")).toBeInTheDocument();
+      expect(screen.getByText(/145\.50 dk/)).toBeInTheDocument();
+    });
+    expect(predictCsrf).toBe("csrf-ml-tok");
+  });
+
+  it("renders Phase 8 read-only OT telemetry, ERP reconciliation, and enforces RBAC on telemetry ingest", async () => {
+    const freshnessPayload: MachineFreshnessDto[] = [
+      {
+        machine_id: "m-l01",
+        machine_code: "L01",
+        machine_name: "Dokuma Tezgah 1",
+        freshness_status: "fresh",
+        last_seen_at: "2026-12-16T09:50:00Z",
+        age_minutes: 2.5,
+        last_quality_code: "good",
+        last_event_type: "heartbeat",
+      },
+    ];
+    const eventsPayload: MachineEventDto[] = [
+      {
+        id: "ev-1",
+        site_id: SITE_A1.id,
+        machine_id: "m-l01",
+        machine_code: "L01",
+        event_type: "speed_reading",
+        event_value: "48.0",
+        unit: "m2/h",
+        occurred_at: "2026-12-16T09:49:00Z",
+        source_type: "gateway_http",
+        quality_code: "good",
+      },
+    ];
+    const ingestPayload: TelemetryBatchIngestDto = {
+      site_id: SITE_A1.id,
+      received_count: 1,
+      accepted_count: 1,
+      duplicate_count: 0,
+      rejected_count: 0,
+      rejected: [],
+    };
+    const reconcilePayload: ReconciliationReportDto = {
+      domain: "orders",
+      external_count: 1,
+      app_count: 1,
+      matched_count: 0,
+      mismatch_count: 1,
+      missing_in_app_count: 0,
+      missing_in_external_count: 0,
+      diffs: [
+        {
+          entity_key: "SIP-101|HALI-01",
+          diff_type: "quantity_mismatch",
+          field: "quantity",
+          external_value: "120",
+          app_value: "100",
+          detail: "Miktar farklı",
+        },
+      ],
+    };
+
+    let plannerMode = true;
+    let ingestCsrf = "";
+    let reconcileCsrf = "";
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const headers = (init?.headers as Record<string, string> | undefined) ?? {};
+      if (url.endsWith("/api/v1/me")) {
+        return makeJsonResponse({
+          user: {
+            user_id: plannerMode ? "u-planner" : "u-viewer",
+            company_id: "comp-a",
+            email: plannerMode ? "planner@a.example" : "viewer@a.example",
+            full_name: plannerMode ? "Planlamacı" : "İzleyici",
+            role: plannerMode ? "planner" : "viewer",
+            site_ids: [SITE_A1.id],
+            permissions: plannerMode
+              ? ["sites:read", "machines:read", "machines:write", "orders:read", "inventory:read"]
+              : ["sites:read", "machines:read", "orders:read"],
+          },
+          csrf_token: "csrf-int-tok",
+        });
+      }
+      if (url.endsWith("/api/v1/sites")) {
+        return makeJsonResponse([SITE_A1]);
+      }
+      if (url.includes("/api/v1/plans") || url.includes("/api/v1/optimization-runs")) {
+        return makeJsonResponse([]);
+      }
+      if (url.includes("/telemetry/freshness")) {
+        return makeJsonResponse(freshnessPayload);
+      }
+      if (url.includes("/telemetry/events")) {
+        return makeJsonResponse(eventsPayload);
+      }
+      if (url.endsWith(`/api/v1/integrations/sites/${SITE_A1.id}/telemetry/batch`)) {
+        ingestCsrf = headers["X-CSRF-Token"] ?? "";
+        return makeJsonResponse(ingestPayload, 201);
+      }
+      if (url.endsWith(`/api/v1/integrations/sites/${SITE_A1.id}/reconcile/orders`)) {
+        reconcileCsrf = headers["X-CSRF-Token"] ?? "";
+        return makeJsonResponse(reconcilePayload);
+      }
+      return makeJsonResponse({ detail: "Unexpected" }, 500);
+    });
+
+    const { unmount } = render(<PilotWorkspace />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "OT / ERP İzleme" })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("tab", { name: "OT / ERP İzleme" }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Salt Okunur OT\/ERP Entegrasyonu/)).toBeInTheDocument();
+      expect(screen.getByText("Güncel (Fresh)")).toBeInTheDocument();
+      const eventsTable = screen.getByLabelText("Telemetri Olayları Tablosu");
+      expect(within(eventsTable).getByText("speed_reading")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Telemetri Okuması Gönder" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Kabul edilen: 1/)).toBeInTheDocument();
+    });
+    expect(ingestCsrf).toBe("csrf-int-tok");
+
+    fireEvent.click(screen.getByRole("button", { name: "Örnek Şablon Doldur" }));
+    fireEvent.click(screen.getByRole("button", { name: "Salt Okunur Mutabakatı Çalıştır" }));
+    await waitFor(() => {
+      expect(screen.getByLabelText("Mutabakat Raporu")).toBeInTheDocument();
+      expect(screen.getByText("SIP-101|HALI-01")).toBeInTheDocument();
+      expect(screen.getByText("quantity_mismatch")).toBeInTheDocument();
+    });
+    expect(reconcileCsrf).toBe("csrf-int-tok");
+
+    // Viewer lacking machines:write / maintenance:write does not see telemetry ingest form
+    unmount();
+    plannerMode = false;
+    render(<PilotWorkspace />);
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "OT / ERP İzleme" })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("tab", { name: "OT / ERP İzleme" }));
+    await waitFor(() => {
+      expect(screen.getByText("Güncel (Fresh)")).toBeInTheDocument();
+    });
+    expect(
+      screen.queryByRole("button", { name: "Telemetri Okuması Gönder" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders Phase 10 Ops SLO metrics and audit logs for audit:read users and blocks unauthorized fetch", async () => {
+    const opsPayload: OpsMetricsDto = {
+      company_id: "comp-a",
+      uptime_seconds: 3725,
+      http_total_requests: 210,
+      http_error_4xx: 2,
+      http_error_5xx: 0,
+      read_latency: {
+        sample_count: 150,
+        p50_ms: 12.4,
+        p95_ms: 48.2,
+        p99_ms: 82.0,
+        max_ms: 110.5,
+      },
+      write_latency: {
+        sample_count: 60,
+        p50_ms: 25.0,
+        p95_ms: 95.0,
+        p99_ms: 140.0,
+        max_ms: 190.0,
+      },
+      active_site_count: 2,
+      active_session_count: 3,
+      optimization_runs: {
+        total_runs: 5,
+        by_status: { optimal: 4, feasible: 1 },
+        completed_runtime_p50_seconds: 1.4,
+        completed_runtime_p95_seconds: 3.2,
+      },
+      slo_targets: {
+        standard_read_p95_ms: 500,
+        standard_write_p95_ms: 700,
+        solver_submission_ms: 1000,
+      },
+    };
+    const auditPayload: AuditLogDto[] = [
+      {
+        id: 11,
+        company_id: "comp-a",
+        user_id: "u-pm",
+        entity_type: "production_plan",
+        entity_id: "plan-1",
+        action: "plan_activate",
+        old_values: null,
+        new_values: { status: "active" },
+        created_at: "2026-12-16T09:30:00Z",
+      },
+    ];
+
+    let hasAuditRead = true;
+    const requestedOpsUrls: string[] = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v1/ops/") || url.includes("/api/v1/audit-logs")) {
+        requestedOpsUrls.push(url);
+      }
+      if (url.endsWith("/api/v1/me")) {
+        return makeJsonResponse({
+          user: {
+            user_id: hasAuditRead ? "u-pm" : "u-planner",
+            company_id: "comp-a",
+            email: hasAuditRead ? "pm@a.example" : "planner@a.example",
+            full_name: hasAuditRead ? "Mehmet Müdür" : "Ahmet Planlamacı",
+            role: hasAuditRead ? "production_manager" : "planner",
+            site_ids: [SITE_A1.id],
+            permissions: hasAuditRead
+              ? ["sites:read", "plans:read", "audit:read"]
+              : ["sites:read", "plans:read"],
+          },
+          csrf_token: "csrf-ops-tok",
+        });
+      }
+      if (url.endsWith("/api/v1/sites")) {
+        return makeJsonResponse([SITE_A1]);
+      }
+      if (url.includes("/api/v1/plans") || url.includes("/api/v1/optimization-runs")) {
+        return makeJsonResponse([]);
+      }
+      if (url.endsWith("/api/v1/ops/metrics")) {
+        return makeJsonResponse(opsPayload);
+      }
+      if (url.includes("/api/v1/audit-logs")) {
+        return makeJsonResponse(auditPayload);
+      }
+      return makeJsonResponse({ detail: "Unexpected" }, 500);
+    });
+
+    const { unmount } = render(<PilotWorkspace />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "Sistem & SLO" })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("tab", { name: "Sistem & SLO" }));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("SLO Gecikme Tablosu")).toBeInTheDocument();
+      expect(screen.getAllByText("SLO Uygun").length).toBe(2);
+      expect(screen.getByText("plan_activate")).toBeInTheDocument();
+      expect(screen.getByText(/5 toplam/)).toBeInTheDocument();
+    });
+    expect(requestedOpsUrls).toHaveLength(2);
+
+    // User without audit:read sees alert and triggers zero requests to ops/audit endpoints
+    unmount();
+    hasAuditRead = false;
+    requestedOpsUrls.length = 0;
+
+    render(<PilotWorkspace />);
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "Sistem & SLO" })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("tab", { name: "Sistem & SLO" }));
+    await waitFor(() => {
+      expect(screen.getByText(/denetim yetkisi \(`audit:read`\) gereklidir/i)).toBeInTheDocument();
+    });
+    expect(requestedOpsUrls).toHaveLength(0);
   });
 });

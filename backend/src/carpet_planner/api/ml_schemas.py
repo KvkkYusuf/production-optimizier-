@@ -86,3 +86,47 @@ class DurationPredictionResponse(BaseModel):
     fallback_reason: str | None
     model_version: str
     recommended_mode: Literal["ml_duration_model", "standard_rates"]
+
+
+class MlOptionMachineResponse(BaseModel):
+    """Active site machine option for duration prediction."""
+
+    id: uuid.UUID
+    code: str
+    name: str
+
+
+class MlOptionProductResponse(BaseModel):
+    """Company product option for duration prediction."""
+
+    id: uuid.UUID
+    code: str
+    name: str
+    base_uom: str
+
+
+class MlOptionOperationResponse(BaseModel):
+    """Company operation option for duration prediction."""
+
+    id: uuid.UUID
+    code: str
+    name: str
+
+
+class MlCapabilityOptionResponse(BaseModel):
+    """Configured machine capability rate entry for duration prediction."""
+
+    machine_id: uuid.UUID
+    product_id: uuid.UUID | None
+    operation_id: uuid.UUID
+    rate_per_hour: float
+    setup_time_minutes: int
+
+
+class SiteMlPredictionOptionsResponse(BaseModel):
+    """Read-only lookup bundle for ML duration prediction form controls."""
+
+    machines: list[MlOptionMachineResponse]
+    products: list[MlOptionProductResponse]
+    operations: list[MlOptionOperationResponse]
+    capabilities: list[MlCapabilityOptionResponse]

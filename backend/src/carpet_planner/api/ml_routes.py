@@ -15,11 +15,17 @@ from carpet_planner.api.ml_schemas import (
     DurationPredictionRequest,
     DurationPredictionResponse,
     ErrorMetricsResponse,
+    MlCapabilityOptionResponse,
+    MlOptionMachineResponse,
+    MlOptionOperationResponse,
+    MlOptionProductResponse,
+    SiteMlPredictionOptionsResponse,
 )
 from carpet_planner.auth.rbac import AuthorizationError
 from carpet_planner.ml.service import (
     MlValidationError,
     evaluate_site_duration_model,
+    list_site_ml_prediction_options,
     predict_site_operation_duration,
 )
 from carpet_planner.tenancy.service import NotFoundError
@@ -149,4 +155,44 @@ def post_site_predict_duration(
         fallback_reason=prediction.fallback_reason,
         model_version=ev.model_version,
         recommended_mode=ev.recommended_mode,
+    )
+
+
+@router.get(
+    "/sites/{site_id}/prediction-options",
+    response_model=SiteMlPredictionOptionsResponse,
+)
+def get_site_ml_prediction_options(
+    site_id: uuid.UUID,
+    principal: CurrentPrincipal,
+    db: DbSession,
+) -> SiteMlPredictionOptionsResponse:
+    """Return site machines, products, operations, and capability rates for ML prediction UI."""
+    try:
+        opts = list_site_ml_prediction_options(db, principal=principal, site_id=site_id)
+    except (AuthorizationError, NotFoundError, MlValidationError) as exc:
+        _handle_domain_error(exc)
+
+    return SiteMlPredictionOptionsResponse(
+        machines=[
+            MlOptionMachineResponse(id=m.id, code=m.code, name=m.name) for m in opts.machines
+        ],
+        products=[
+            MlOptionProductResponse(id=p.id, code=p.code, name=p.name, base_uom=p.base_uom)
+            for p in opts.products
+        ],
+        operations=[
+            MlOptionOperationResponse(id=op.id, code=op.code, name=op.name)
+            for op in opts.operations
+        ],
+        capabilities=[
+            MlCapabilityOptionResponse(
+                machine_id=cap.machine_id,
+                product_id=cap.product_id,
+                operation_id=cap.operation_id,
+                rate_per_hour=cap.rate_per_hour,
+                setup_time_minutes=cap.setup_time_minutes,
+            )
+            for cap in opts.capabilities
+        ],
     )

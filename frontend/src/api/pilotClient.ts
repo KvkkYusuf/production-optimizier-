@@ -996,3 +996,437 @@ export async function restorePlanAsDraft(
 export function getPlanCsvExportUrl(planId: string, baseUrl = ""): string {
   return `${baseUrl}/api/v1/plans/${encodeURIComponent(planId)}/export.csv`;
 }
+
+// --- Phase 7: ML Duration Readiness, Drift & Prediction ---
+
+export interface DataReadinessDto {
+  ready: boolean;
+  total_records: number;
+  usable_records: number;
+  missing_timestamp_count: number;
+  invalid_duration_count: number;
+  missing_rate_count: number;
+  distinct_machines: number;
+  distinct_products: number;
+  span_days: number;
+  blocking_reasons: string[];
+}
+
+export interface ErrorMetricsDto {
+  sample_count: number;
+  mae_minutes: number;
+  rmse_minutes: number;
+  bias_minutes: number;
+}
+
+export interface DriftSummaryDto {
+  status: "healthy" | "warning" | "drift_detected" | "insufficient_data";
+  recent_sample_count: number;
+  validation_mae_minutes: number | null;
+  recent_mae_minutes: number | null;
+  mae_ratio: number | null;
+  mean_bias_minutes: number | null;
+}
+
+export interface DurationModelEvaluationDto {
+  model_version: string;
+  ready: boolean;
+  model_beats_baseline: boolean;
+  recommended_mode: "ml_duration_model" | "standard_rates";
+  readiness: DataReadinessDto;
+  train_count: number;
+  validation_count: number;
+  test_count: number;
+  baseline_test_metrics: ErrorMetricsDto | null;
+  ml_test_metrics: ErrorMetricsDto | null;
+  mae_improvement_ratio: number | null;
+  uncertainty_half_width_minutes: number | null;
+  drift: DriftSummaryDto;
+}
+
+export interface DurationPredictionRequestDto {
+  machine_id: string;
+  product_id: string;
+  operation_id: string;
+  quantity: string;
+  planned_start_utc: string;
+  setup_minutes: number;
+  min_samples: number;
+}
+
+export interface DurationPredictionDto {
+  source: "ml_ridge_v1" | "standard_rate_fallback";
+  point_minutes: number;
+  lower_minutes: number;
+  upper_minutes: number;
+  standard_baseline_minutes: number;
+  fallback_reason: string | null;
+  model_version: string;
+  recommended_mode: "ml_duration_model" | "standard_rates";
+}
+
+export interface MlOptionMachineDto {
+  id: string;
+  code: string;
+  name: string;
+}
+
+export interface MlOptionProductDto {
+  id: string;
+  code: string;
+  name: string;
+  base_uom: string;
+}
+
+export interface MlOptionOperationDto {
+  id: string;
+  code: string;
+  name: string;
+}
+
+export interface MlCapabilityOptionDto {
+  machine_id: string;
+  product_id: string | null;
+  operation_id: string;
+  rate_per_hour: number;
+  setup_time_minutes: number;
+}
+
+export interface SiteMlPredictionOptionsDto {
+  machines: MlOptionMachineDto[];
+  products: MlOptionProductDto[];
+  operations: MlOptionOperationDto[];
+  capabilities: MlCapabilityOptionDto[];
+}
+
+export async function fetchMlDurationReadiness(
+  siteId: string,
+  minSamples = 30,
+  baseUrl = "",
+): Promise<DurationModelEvaluationDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/ml/sites/${encodeURIComponent(siteId)}/duration-readiness?min_samples=${encodeURIComponent(String(minSamples))}`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    },
+  );
+  return parsePilotJsonOrThrow<DurationModelEvaluationDto>(response);
+}
+
+export async function fetchMlPredictionOptions(
+  siteId: string,
+  baseUrl = "",
+): Promise<SiteMlPredictionOptionsDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/ml/sites/${encodeURIComponent(siteId)}/prediction-options`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    },
+  );
+  return parsePilotJsonOrThrow<SiteMlPredictionOptionsDto>(response);
+}
+
+export async function predictOperationDuration(
+  siteId: string,
+  payload: DurationPredictionRequestDto,
+  csrfToken: string,
+  baseUrl = "",
+): Promise<DurationPredictionDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/ml/sites/${encodeURIComponent(siteId)}/predict-duration`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": csrfToken,
+        Accept: "application/json",
+      },
+      body: JSON.stringify(payload),
+    },
+  );
+  return parsePilotJsonOrThrow<DurationPredictionDto>(response);
+}
+
+// --- Phase 8: Read-Only OT Telemetry & ERP/MES Reconciliation ---
+
+export type TelemetryFreshnessStatus = "fresh" | "stale" | "bad_quality" | "no_telemetry";
+
+export interface MachineFreshnessDto {
+  machine_id: string;
+  machine_code: string;
+  machine_name: string;
+  freshness_status: TelemetryFreshnessStatus;
+  last_seen_at: string | null;
+  age_minutes: number | null;
+  last_quality_code: string | null;
+  last_event_type: string | null;
+}
+
+export interface MachineEventDto {
+  id: string;
+  site_id: string;
+  machine_id: string;
+  machine_code: string;
+  event_type: string;
+  event_value: string | null;
+  unit: string | null;
+  occurred_at: string;
+  source_type: string;
+  quality_code: string;
+}
+
+export interface TelemetryEventInputDto {
+  machine_code: string;
+  event_type: string;
+  occurred_at: string;
+  source_type: string;
+  quality_code: string;
+  event_value?: string | null;
+  unit?: string | null;
+  raw_payload?: Record<string, unknown> | null;
+}
+
+export interface RejectedTelemetryItemDto {
+  index: number;
+  machine_code: string;
+  reasons: string[];
+}
+
+export interface TelemetryBatchIngestDto {
+  site_id: string;
+  received_count: number;
+  accepted_count: number;
+  duplicate_count: number;
+  rejected_count: number;
+  rejected: RejectedTelemetryItemDto[];
+}
+
+export interface ExternalOrderItemDto {
+  order_no: string;
+  product_code: string;
+  quantity: string | number;
+  requested_due_at_utc: string;
+  status: string;
+}
+
+export interface ExternalStockItemDto {
+  material_code: string;
+  on_hand: string | number;
+}
+
+export interface ReconciliationDiffDto {
+  entity_key: string;
+  diff_type: string;
+  field: string | null;
+  external_value: string | null;
+  app_value: string | null;
+  detail: string;
+}
+
+export interface ReconciliationReportDto {
+  domain: "orders" | "inventory";
+  external_count: number;
+  app_count: number;
+  matched_count: number;
+  mismatch_count: number;
+  missing_in_app_count: number;
+  missing_in_external_count: number;
+  diffs: ReconciliationDiffDto[];
+}
+
+export async function fetchTelemetryFreshness(
+  siteId: string,
+  staleAfterMinutes = 15,
+  baseUrl = "",
+): Promise<MachineFreshnessDto[]> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/integrations/sites/${encodeURIComponent(siteId)}/telemetry/freshness?stale_after_minutes=${encodeURIComponent(String(staleAfterMinutes))}`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    },
+  );
+  return parsePilotJsonOrThrow<MachineFreshnessDto[]>(response);
+}
+
+export async function fetchTelemetryEvents(
+  siteId: string,
+  options?: { machineId?: string; qualityCode?: string; limit?: number },
+  baseUrl = "",
+): Promise<MachineEventDto[]> {
+  const params = new URLSearchParams();
+  if (options?.machineId) {
+    params.set("machine_id", options.machineId);
+  }
+  if (options?.qualityCode) {
+    params.set("quality_code", options.qualityCode);
+  }
+  if (options?.limit !== undefined) {
+    params.set("limit", String(options.limit));
+  }
+  const qs = params.toString();
+  const suffix = qs ? `?${qs}` : "";
+  const response = await fetch(
+    `${baseUrl}/api/v1/integrations/sites/${encodeURIComponent(siteId)}/telemetry/events${suffix}`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    },
+  );
+  return parsePilotJsonOrThrow<MachineEventDto[]>(response);
+}
+
+export async function ingestTelemetryBatch(
+  siteId: string,
+  events: TelemetryEventInputDto[],
+  csrfToken: string,
+  baseUrl = "",
+): Promise<TelemetryBatchIngestDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/integrations/sites/${encodeURIComponent(siteId)}/telemetry/batch`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": csrfToken,
+        Accept: "application/json",
+      },
+      body: JSON.stringify({ events }),
+    },
+  );
+  return parsePilotJsonOrThrow<TelemetryBatchIngestDto>(response);
+}
+
+export async function reconcileExternalOrders(
+  siteId: string,
+  externalOrders: ExternalOrderItemDto[],
+  dueToleranceMinutes: number,
+  csrfToken: string,
+  baseUrl = "",
+): Promise<ReconciliationReportDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/integrations/sites/${encodeURIComponent(siteId)}/reconcile/orders`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": csrfToken,
+        Accept: "application/json",
+      },
+      body: JSON.stringify({
+        external_orders: externalOrders,
+        due_tolerance_minutes: dueToleranceMinutes,
+      }),
+    },
+  );
+  return parsePilotJsonOrThrow<ReconciliationReportDto>(response);
+}
+
+export async function reconcileExternalInventory(
+  siteId: string,
+  externalStocks: ExternalStockItemDto[],
+  tolerance: string,
+  csrfToken: string,
+  baseUrl = "",
+): Promise<ReconciliationReportDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/integrations/sites/${encodeURIComponent(siteId)}/reconcile/inventory`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": csrfToken,
+        Accept: "application/json",
+      },
+      body: JSON.stringify({
+        external_stocks: externalStocks,
+        tolerance,
+      }),
+    },
+  );
+  return parsePilotJsonOrThrow<ReconciliationReportDto>(response);
+}
+
+// --- Phase 10: Operational SLO Metrics & Audit Logs ---
+
+export interface LatencySummaryDto {
+  sample_count: number;
+  p50_ms: number | null;
+  p95_ms: number | null;
+  p99_ms: number | null;
+  max_ms: number | null;
+}
+
+export interface OptimizationStatsDto {
+  total_runs: number;
+  by_status: Record<string, number>;
+  completed_runtime_p50_seconds: number | null;
+  completed_runtime_p95_seconds: number | null;
+}
+
+export interface SloTargetsDto {
+  standard_read_p95_ms: number;
+  standard_write_p95_ms: number;
+  solver_submission_ms: number;
+}
+
+export interface OpsMetricsDto {
+  company_id: string;
+  uptime_seconds: number;
+  http_total_requests: number;
+  http_error_4xx: number;
+  http_error_5xx: number;
+  read_latency: LatencySummaryDto;
+  write_latency: LatencySummaryDto;
+  active_site_count: number;
+  active_session_count: number;
+  optimization_runs: OptimizationStatsDto;
+  slo_targets: SloTargetsDto;
+}
+
+export interface AuditLogDto {
+  id: number;
+  company_id: string;
+  user_id: string | null;
+  entity_type: string;
+  entity_id: string | null;
+  action: string;
+  old_values: Record<string, unknown> | null;
+  new_values: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export async function fetchOpsMetrics(baseUrl = ""): Promise<OpsMetricsDto> {
+  const response = await fetch(`${baseUrl}/api/v1/ops/metrics`, {
+    method: "GET",
+    credentials: "include",
+    headers: { Accept: "application/json" },
+  });
+  return parsePilotJsonOrThrow<OpsMetricsDto>(response);
+}
+
+export async function fetchAuditLogs(
+  limit = 50,
+  offset = 0,
+  baseUrl = "",
+): Promise<AuditLogDto[]> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/audit-logs?limit=${encodeURIComponent(String(limit))}&offset=${encodeURIComponent(String(offset))}`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    },
+  );
+  return parsePilotJsonOrThrow<AuditLogDto[]>(response);
+}

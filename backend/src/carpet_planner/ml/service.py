@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 
@@ -32,6 +33,55 @@ from carpet_planner.tenancy.service import NotFoundError
 
 class MlValidationError(ValueError):
     """Raised when ML readiness or prediction parameters are invalid."""
+
+
+@dataclass(frozen=True)
+class MlOptionMachine:
+    """Active site machine summary for ML prediction UI selection."""
+
+    id: uuid.UUID
+    code: str
+    name: str
+
+
+@dataclass(frozen=True)
+class MlOptionProduct:
+    """Company product summary for ML prediction UI selection."""
+
+    id: uuid.UUID
+    code: str
+    name: str
+    base_uom: str
+
+
+@dataclass(frozen=True)
+class MlOptionOperation:
+    """Company operation summary for ML prediction UI selection."""
+
+    id: uuid.UUID
+    code: str
+    name: str
+
+
+@dataclass(frozen=True)
+class MlCapabilityOption:
+    """Configured machine capability rate for matching UI prediction inputs."""
+
+    machine_id: uuid.UUID
+    product_id: uuid.UUID | None
+    operation_id: uuid.UUID
+    rate_per_hour: float
+    setup_time_minutes: int
+
+
+@dataclass(frozen=True)
+class SiteMlPredictionOptions:
+    """Read-only lookup bundle of site machines, products, operations, and capabilities."""
+
+    machines: tuple[MlOptionMachine, ...]
+    products: tuple[MlOptionProduct, ...]
+    operations: tuple[MlOptionOperation, ...]
+    capabilities: tuple[MlCapabilityOption, ...]
 
 
 def _lookup_rate(
@@ -213,4 +263,74 @@ def predict_site_operation_duration(
             fallback_reason=fallback_reason,
         ),
         evaluation,
+    )
+
+
+def list_site_ml_prediction_options(
+    db: Session,
+    *,
+    principal: Principal,
+    site_id: uuid.UUID,
+) -> SiteMlPredictionOptions:
+    """List authorized site machines, company products/operations, and capability rates."""
+    site = db.get(Site, site_id)
+    if site is None:
+        raise NotFoundError()
+    authorize(principal, Permission.PLANS_READ, company_id=site.company_id, site_id=site.id)
+
+    machines = tuple(
+        MlOptionMachine(id=m.id, code=m.code, name=m.name)
+        for m in db.scalars(
+            select(Machine)
+            .where(
+                Machine.company_id == site.company_id,
+                Machine.site_id == site.id,
+                Machine.is_active.is_(True),
+            )
+            .order_by(Machine.code.asc())
+        )
+    )
+    products = tuple(
+        MlOptionProduct(id=p.id, code=p.code, name=p.name, base_uom=p.base_uom)
+        for p in db.scalars(
+            select(Product)
+            .where(Product.company_id == site.company_id)
+            .order_by(Product.code.asc())
+        )
+    )
+    operations = tuple(
+        MlOptionOperation(id=op.id, code=op.code, name=op.name)
+        for op in db.scalars(
+            select(Operation)
+            .where(Operation.company_id == site.company_id)
+            .order_by(Operation.code.asc())
+        )
+    )
+    cap_rows = db.scalars(
+        select(MachineCapabilityRow)
+        .join(Machine, MachineCapabilityRow.machine_id == Machine.id)
+        .where(
+            Machine.site_id == site.id,
+            Machine.company_id == site.company_id,
+            Machine.is_active.is_(True),
+            MachineCapabilityRow.operation_id.is_not(None),
+        )
+        .order_by(Machine.code.asc(), MachineCapabilityRow.id.asc())
+    )
+    capabilities = tuple(
+        MlCapabilityOption(
+            machine_id=row.machine_id,
+            product_id=row.product_id,
+            operation_id=row.operation_id,
+            rate_per_hour=float(row.rate_per_hour),
+            setup_time_minutes=int(row.setup_time_minutes),
+        )
+        for row in cap_rows
+        if row.operation_id is not None
+    )
+    return SiteMlPredictionOptions(
+        machines=machines,
+        products=products,
+        operations=operations,
+        capabilities=capabilities,
     )

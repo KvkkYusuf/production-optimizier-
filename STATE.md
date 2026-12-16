@@ -1,13 +1,13 @@
 # Durum (en fazla 30 satır)
 - Aktif kart: S5.1 / Faz 1 Keşif (Pilot fabrika verisi & görüşme bekleniyor; PHASE_01_DISCOVERY_DATA kutuları fabrika teyidi gelene kadar açık)
-- Son tamamlanan: Faz 5 Planlama Arayüzü, Pilot Gantt, Aktif-Taslak Karşılaştırması, Sürüm Geri Yükleme, CSV Dışa Aktarma ve Hedef/Sipariş Kapsamı
+- Son tamamlanan: Pilot arayüzüne Faz 7 (ML Süre Tahmini & Drift + `prediction-options` uç noktası), Faz 8 (Salt Okunur OT Telemetri & ERP Mutabakatı) ve Faz 10 (Sistem SLO Metrikleri & Denetim Kayıtları) panelleri eklendi
 - Bekleyen karar: yok (ADR-001/002/003 kabul edildi)
 - Gerçek fabrika verisi: yok (S5.1 anlaşma + gerçek CSV/Excel bekleniyor)
-- Son PostgreSQL 17 doğrulaması (Docker ephemeral):
+- Son PostgreSQL 17 doğrulaması (Docker ephemeral, önceki oturum):
   - `pytest` (Faz 5 Gantt/compare/restore/CSV, ML, integrations, rescheduling, inventory/BOM, execution feedback, ops metrics, migrations, auth/tenancy, import, plan approval, privacy, optimization worker): **30 passed**
   - `scripts/backup_restore_drill.py` -> `status: passed` (31 tablo, 77903 B, 7.438s)
 - Son sentetik SLO kıyaslaması (`scripts/benchmark_pilot_slo.py`, gerçek fabrika KPI'sı değildir):
   - 40 eşzamanlı okuma isteği: `p95=47.129 ms`, `0` hata; CP-SAT 12 sentetik sipariş: `OPTIMAL` `1.569 s`, `0.305 MiB`
 - Son tam paket kontrolü (sandboxed):
-  - Backend: `pytest` -> 96 passed, 28 skipped (`TEST_DATABASE_URL` olmadan); `ruff` -> All checks passed!; `mypy` -> 0 issues (83 files)
-  - Frontend: `npm run typecheck`, `npm run test` (14 passed / 3 dosya), `npm run build` (52 modül temiz)
+  - Backend: `pytest` -> 96 passed, 28 skipped (`TEST_DATABASE_URL` olmadan); `ruff` -> All checks passed!; `mypy src` -> 0 issues (83 files)
+  - Frontend: `npm run typecheck`, `npm run test` (17 passed / 3 dosya), `npm run build` (55 modül temiz)

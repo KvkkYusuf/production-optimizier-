@@ -329,9 +329,23 @@ def test_ml_readiness_fallback_promotion_and_tenant_isolation(
     assert p_data["point_minutes"] > 115.0
     assert p_data["lower_minutes"] <= p_data["point_minutes"] <= p_data["upper_minutes"]
 
+    # 2b. Prediction options lookup returns site machines, products, operations & capabilities
+    opts_resp = planner_a.get(f"/api/v1/ml/sites/{world.site_rich_id}/prediction-options")
+    assert opts_resp.status_code == 200
+    assert opts_resp.headers.get("Cache-Control") == "no-store"
+    opts_data = opts_resp.json()
+    assert {m["code"] for m in opts_data["machines"]} == {"L01", "L02"}
+    assert [p["code"] for p in opts_data["products"]] == ["CARP-ML"]
+    assert [op["code"] for op in opts_data["operations"]] == ["WEAVE"]
+    assert len(opts_data["capabilities"]) == 2
+
     # 3. Cross-tenant caller denied (403)
     assert (
         planner_b.get(f"/api/v1/ml/sites/{world.site_rich_id}/duration-readiness").status_code
+        == 403
+    )
+    assert (
+        planner_b.get(f"/api/v1/ml/sites/{world.site_rich_id}/prediction-options").status_code
         == 403
     )
     assert (
