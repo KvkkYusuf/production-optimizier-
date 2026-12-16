@@ -10,11 +10,11 @@ from collections.abc import Callable
 
 
 class RateLimitExceededError(Exception):
-    """Raised when login attempts exceed configured rate limits."""
+    """Raised when login or endpoint attempts exceed configured rate limits."""
 
-    def __init__(self, retry_after_seconds: int) -> None:
+    def __init__(self, retry_after_seconds: int, message: str = "Too many requests") -> None:
         self.retry_after_seconds = max(1, retry_after_seconds)
-        super().__init__("Too many login attempts")
+        super().__init__(message)
 
 
 class LoginRateLimiter:
@@ -105,3 +105,49 @@ class LoginRateLimiter:
         """Clear identity-specific failure history after a successful login."""
         with self._lock:
             self._identity_buckets.pop((client_ip, normalized_email), None)
+
+
+class ScopedRateLimiter:
+    """Thread-safe sliding-window rate limiter keyed by (client_ip, actor_key)."""
+
+    def __init__(
+        self,
+        *,
+        max_requests: int = 30,
+        window_seconds: int = 300,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        if max_requests < 1:
+            raise ValueError("max_requests must be >= 1")
+        if window_seconds < 1:
+            raise ValueError("window_seconds must be >= 1")
+
+        self._max_requests = max_requests
+        self._window = float(window_seconds)
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._buckets: dict[tuple[str, str], deque[float]] = {}
+        self._op_count = 0
+
+    def consume(self, client_ip: str, actor_key: str) -> None:
+        """Record one request and raise RateLimitExceededError if quota is exhausted."""
+        now = self._clock()
+        cutoff = now - self._window
+        key = (client_ip, actor_key)
+        with self._lock:
+            self._op_count += 1
+            if self._op_count % 128 == 0:
+                for bucket_key in list(self._buckets):
+                    b = self._buckets[bucket_key]
+                    while b and b[0] <= cutoff:
+                        b.popleft()
+                    if not b:
+                        del self._buckets[bucket_key]
+
+            bucket = self._buckets.setdefault(key, deque())
+            while bucket and bucket[0] <= cutoff:
+                bucket.popleft()
+            if len(bucket) >= self._max_requests:
+                retry_after = math.ceil(self._window - (now - bucket[0]))
+                raise RateLimitExceededError(retry_after, "Too many import requests")
+            bucket.append(now)

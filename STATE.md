@@ -1,11 +1,12 @@
 # Durum (en fazla 30 satır)
-- Aktif kart: S4.3 (B — Pilot hazırlığı: Excel/CSV yükleme sihirbazı)
-- Son tamamlanan: S4.2 (Argon2id + sunucu session çerezi + HMAC CSRF + login rate limit + 7-rol RBAC + şirket/tesis izolasyonu + redaksiyonlu append-only audit log)
+- Aktif kart: S4.4 (B — Pilot hazırlığı: Plan onayı ve sürüm)
+- Son tamamlanan: S4.3 (Güvenli CSV/XLSX ayrıştırıcı + formül/makro/dış-bağlantı koruması + ön izleme/atomik aktarım + idempotency + Türkçe yükleme sihirbazı)
 - Bekleyen karar: yok (ADR-001/002/003 kabul edildi; Faz 1 S5.2'ye ertelendi)
 - Gerçek fabrika verisi: yok (pilotta S5.2'de alınacak; S4.1–S4.5 bitmeden gerçek veri yok)
 - Son PostgreSQL 17 testi (Docker ephemeral):
-  - `.venv\Scripts\pytest.exe backend/tests/test_migrations.py backend/tests/test_auth_and_tenancy.py -v` -> 9 passed (migration + oturum/CSRF/rate-limit + çapraz tenant/tesis + rol/audit izolasyonu)
+  - `.venv\Scripts\pytest.exe backend/tests/test_migrations.py backend/tests/test_auth_and_tenancy.py backend/tests/test_import_api_pg.py -v` -> 11 passed
 - Son tam paket kontrolü:
-  - `.venv\Scripts\pytest.exe backend/tests -v` -> 45 passed, 7 skipped (TEST_DATABASE_URL olmadan)
+  - `.venv\Scripts\pytest.exe backend/tests -v` -> 56 passed, 9 skipped (TEST_DATABASE_URL olmadan)
   - `.venv\Scripts\ruff.exe check backend scripts` -> All checks passed!
-  - `.venv\Scripts\mypy.exe --config-file backend/pyproject.toml backend/src` -> Success: no issues found in 38 source files
+  - `.venv\Scripts\mypy.exe --config-file backend/pyproject.toml backend/src` -> Success: no issues found in 43 source files
+  - Frontend (`npm run typecheck`, `npm run test`, `npm run build`) -> 7 passed, build temiz

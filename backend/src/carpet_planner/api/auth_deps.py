@@ -8,7 +8,7 @@ from typing import Annotated, cast
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy.orm import Session, sessionmaker
 
-from carpet_planner.auth.rate_limiter import LoginRateLimiter
+from carpet_planner.auth.rate_limiter import LoginRateLimiter, ScopedRateLimiter
 from carpet_planner.auth.rbac import Principal
 from carpet_planner.auth.service import AuthSettings, resolve_session_principal
 from carpet_planner.auth.tokens import verify_csrf_token
@@ -25,6 +25,11 @@ def get_auth_settings(request: Request) -> AuthSettings:
 def get_rate_limiter(request: Request) -> LoginRateLimiter:
     """Retrieve LoginRateLimiter stored on FastAPI application state."""
     return cast(LoginRateLimiter, request.app.state.rate_limiter)
+
+
+def get_import_rate_limiter(request: Request) -> ScopedRateLimiter:
+    """Retrieve ScopedRateLimiter for import endpoints from FastAPI application state."""
+    return cast(ScopedRateLimiter, request.app.state.import_rate_limiter)
 
 
 def get_db(request: Request) -> Generator[Session, None, None]:

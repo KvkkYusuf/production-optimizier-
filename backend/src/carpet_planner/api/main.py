@@ -17,6 +17,7 @@ from carpet_planner.api.demo_service import (
     run_demo_comparison,
     run_demo_reschedule,
 )
+from carpet_planner.api.import_routes import router as import_router
 from carpet_planner.api.resource_routes import router as resource_router
 from carpet_planner.api.schemas import (
     DemoCompareRequest,
@@ -25,7 +26,7 @@ from carpet_planner.api.schemas import (
     DemoRescheduleRequest,
     DemoRescheduleResponse,
 )
-from carpet_planner.auth.rate_limiter import LoginRateLimiter
+from carpet_planner.auth.rate_limiter import LoginRateLimiter, ScopedRateLimiter
 from carpet_planner.auth.service import AuthSettings
 
 _NO_STORE_PREFIXES = ("/api/v1/auth/", "/api/v1/me", "/api/v1/audit-logs")
@@ -45,15 +46,20 @@ def create_app(
     session_factory: sessionmaker[Session] | None = None,
     auth_settings: AuthSettings | None = None,
     rate_limiter: LoginRateLimiter | None = None,
+    import_rate_limiter: ScopedRateLimiter | None = None,
 ) -> FastAPI:
     """Create and configure the FastAPI application instance."""
     resolved_settings = auth_settings if auth_settings is not None else AuthSettings.from_env()
     resolved_limiter = rate_limiter if rate_limiter is not None else LoginRateLimiter()
+    resolved_import_limiter = (
+        import_rate_limiter if import_rate_limiter is not None else ScopedRateLimiter()
+    )
 
     application = FastAPI(title="Carpet Production Optimizer", version=__version__)
     application.state.session_factory = session_factory
     application.state.auth_settings = resolved_settings
     application.state.rate_limiter = resolved_limiter
+    application.state.import_rate_limiter = resolved_import_limiter
 
     application.add_middleware(
         CORSMiddleware,
@@ -80,6 +86,7 @@ def create_app(
         return response
 
     application.include_router(auth_router)
+    application.include_router(import_router)
     application.include_router(resource_router)
 
     @application.get("/health", response_model=HealthResponse)
