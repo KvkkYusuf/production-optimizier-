@@ -1,12 +1,12 @@
 # Durum (en fazla 30 satır)
-- Aktif kart: S4.4 (B — Pilot hazırlığı: Plan onayı ve sürüm)
-- Son tamamlanan: S4.3 (Güvenli CSV/XLSX ayrıştırıcı + formül/makro/dış-bağlantı koruması + ön izleme/atomik aktarım + idempotency + Türkçe yükleme sihirbazı)
+- Aktif kart: S4.5 (B — Pilot hazırlığı: Gizlilik KVKK, veri sözleşmesi, yedekten dönüş)
+- Son tamamlanan: S4.4 (Plan yaşam döngüsü durum makinesi + sürüm numarası + self-approval yasağı + row_version eşzamanlılık + atomik tek aktif plan geçişi + audit)
 - Bekleyen karar: yok (ADR-001/002/003 kabul edildi; Faz 1 S5.2'ye ertelendi)
 - Gerçek fabrika verisi: yok (pilotta S5.2'de alınacak; S4.1–S4.5 bitmeden gerçek veri yok)
 - Son PostgreSQL 17 testi (Docker ephemeral):
-  - `.venv\Scripts\pytest.exe backend/tests/test_migrations.py backend/tests/test_auth_and_tenancy.py backend/tests/test_import_api_pg.py -v` -> 11 passed
+  - `.venv\Scripts\pytest.exe backend/tests/test_migrations.py backend/tests/test_auth_and_tenancy.py backend/tests/test_import_api_pg.py backend/tests/test_plan_approval_pg.py -v` -> 13 passed
 - Son tam paket kontrolü:
-  - `.venv\Scripts\pytest.exe backend/tests -v` -> 56 passed, 9 skipped (TEST_DATABASE_URL olmadan)
+  - `.venv\Scripts\pytest.exe backend/tests -v` -> 60 passed, 11 skipped (TEST_DATABASE_URL olmadan)
   - `.venv\Scripts\ruff.exe check backend scripts` -> All checks passed!
-  - `.venv\Scripts\mypy.exe --config-file backend/pyproject.toml backend/src` -> Success: no issues found in 43 source files
-  - Frontend (`npm run typecheck`, `npm run test`, `npm run build`) -> 7 passed, build temiz
+  - `.venv\Scripts\mypy.exe --config-file backend/pyproject.toml backend/src` -> Success: no issues found in 47 source files
+  - Frontend (`npm run typecheck`, `npm run test`, `npm run build`) -> 7 passed, build temiz (S4.3 sonrası doğrulandı)

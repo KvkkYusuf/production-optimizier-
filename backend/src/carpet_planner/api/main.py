@@ -18,6 +18,7 @@ from carpet_planner.api.demo_service import (
     run_demo_reschedule,
 )
 from carpet_planner.api.import_routes import router as import_router
+from carpet_planner.api.plan_routes import router as plan_router
 from carpet_planner.api.resource_routes import router as resource_router
 from carpet_planner.api.schemas import (
     DemoCompareRequest,
@@ -87,6 +88,7 @@ def create_app(
 
     application.include_router(auth_router)
     application.include_router(import_router)
+    application.include_router(plan_router)
     application.include_router(resource_router)
 
     @application.get("/health", response_model=HealthResponse)
