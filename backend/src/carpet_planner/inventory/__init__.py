@@ -1,0 +1,53 @@
+"""Materials, BOM recipes, site inventory ledger, and material requirement services."""
+
+from carpet_planner.inventory.domain import (
+    ALLOWED_TRANSACTION_TYPES,
+    BomRecipeItem,
+    InsufficientInventoryError,
+    InventoryValidationError,
+    MaterialRequirementRow,
+    MaterialRequirementsReport,
+    OpenOrderDemand,
+    SiteMaterialStock,
+    apply_inventory_transaction,
+    compute_material_requirements,
+)
+from carpet_planner.inventory.service import (
+    BomItemView,
+    InventoryBalanceView,
+    InventoryTransactionResult,
+    InventoryTransactionView,
+    create_material,
+    evaluate_site_material_requirements,
+    list_materials,
+    list_product_bom,
+    list_site_inventory,
+    list_site_transactions,
+    record_inventory_transaction,
+    upsert_product_bom_item,
+)
+
+__all__ = [
+    "ALLOWED_TRANSACTION_TYPES",
+    "BomItemView",
+    "BomRecipeItem",
+    "InsufficientInventoryError",
+    "InventoryBalanceView",
+    "InventoryTransactionResult",
+    "InventoryTransactionView",
+    "InventoryValidationError",
+    "MaterialRequirementRow",
+    "MaterialRequirementsReport",
+    "OpenOrderDemand",
+    "SiteMaterialStock",
+    "apply_inventory_transaction",
+    "compute_material_requirements",
+    "create_material",
+    "evaluate_site_material_requirements",
+    "list_materials",
+    "list_product_bom",
+    "list_site_inventory",
+    "list_site_transactions",
+    "record_inventory_transaction",
+    "upsert_product_bom_item",
+]

@@ -13,11 +13,12 @@ import {
 } from "../../api/pilotClient";
 import { ImportWizard } from "../ImportWizard";
 import { PilotExecutionPanel } from "./PilotExecutionPanel";
+import { PilotInventoryPanel } from "./PilotInventoryPanel";
 import { PilotLoginForm } from "./PilotLoginForm";
 import { PilotOptimizationPanel } from "./PilotOptimizationPanel";
 import { PilotPlanBoard } from "./PilotPlanBoard";
 
-type PilotTab = "plans" | "optimize" | "execution" | "import";
+type PilotTab = "plans" | "optimize" | "execution" | "inventory" | "import";
 
 export interface PilotWorkspaceProps {
   baseUrl?: string;
@@ -225,6 +226,15 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
             <button
               type="button"
               role="tab"
+              aria-selected={activeTab === "inventory"}
+              className={`btn-tab ${activeTab === "inventory" ? "tab-active" : ""}`}
+              onClick={() => setActiveTab("inventory")}
+            >
+              Stok & BOM
+            </button>
+            <button
+              type="button"
+              role="tab"
               aria-selected={activeTab === "import"}
               className={`btn-tab ${activeTab === "import" ? "tab-active" : ""}`}
               onClick={() => setActiveTab("import")}
@@ -261,6 +271,16 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
               siteId={selectedSite.id}
               siteTimezone={selectedSite.timezone}
               plans={plans}
+              permissions={session.user.permissions}
+              csrfToken={session.csrfToken}
+              baseUrl={baseUrl}
+            />
+          )}
+
+          {activeTab === "inventory" && (
+            <PilotInventoryPanel
+              siteId={selectedSite.id}
+              siteTimezone={selectedSite.timezone}
               permissions={session.user.permissions}
               csrfToken={session.csrfToken}
               baseUrl={baseUrl}

@@ -516,3 +516,136 @@ export async function fetchPlanKpiReport(
   );
   return parsePilotJsonOrThrow<PlanVsActualReportDto>(response);
 }
+
+export type InventoryTxType = "receipt" | "issue" | "adjustment" | "reservation" | "release";
+
+export interface InventoryBalanceDto {
+  balance_id: string | null;
+  site_id: string;
+  material_id: string;
+  material_code: string;
+  material_name: string;
+  base_uom: string;
+  on_hand: string;
+  reserved: string;
+  available: string;
+  row_version: number;
+  updated_at: string | null;
+}
+
+export interface InventoryTransactionDto {
+  id: string;
+  site_id: string;
+  material_id: string;
+  material_code: string;
+  material_name: string;
+  base_uom: string;
+  transaction_type: string;
+  quantity: string;
+  source_type: string;
+  reference_code: string | null;
+  occurred_at: string;
+  created_by: string | null;
+  on_hand?: string | null;
+  reserved?: string | null;
+  available?: string | null;
+  balance_row_version?: number | null;
+}
+
+export interface InventoryTransactionCreateDto {
+  material_id: string;
+  transaction_type: InventoryTxType;
+  quantity: string;
+  reference_code?: string | null;
+  expected_row_version?: number | null;
+}
+
+export interface MaterialRequirementRowDto {
+  material_id: string;
+  material_code: string;
+  material_name: string;
+  base_uom: string;
+  required_quantity: string;
+  on_hand: string;
+  reserved: string;
+  available: string;
+  shortage_quantity: string;
+  is_sufficient: boolean;
+  contributing_orders: string[];
+}
+
+export interface MaterialRequirementsDto {
+  site_id: string;
+  open_order_count: number;
+  total_materials_required: number;
+  shortage_material_count: number;
+  missing_bom_products: string[];
+  rows: MaterialRequirementRowDto[];
+}
+
+export async function fetchSiteInventoryBalances(
+  siteId: string,
+  baseUrl = "",
+): Promise<InventoryBalanceDto[]> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/inventory/sites/${encodeURIComponent(siteId)}/balances`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    },
+  );
+  return parsePilotJsonOrThrow<InventoryBalanceDto[]>(response);
+}
+
+export async function fetchSiteInventoryTransactions(
+  siteId: string,
+  baseUrl = "",
+): Promise<InventoryTransactionDto[]> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/inventory/sites/${encodeURIComponent(siteId)}/transactions`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    },
+  );
+  return parsePilotJsonOrThrow<InventoryTransactionDto[]>(response);
+}
+
+export async function recordInventoryTransaction(
+  siteId: string,
+  payload: InventoryTransactionCreateDto,
+  csrfToken: string,
+  baseUrl = "",
+): Promise<InventoryTransactionDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/inventory/sites/${encodeURIComponent(siteId)}/transactions`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": csrfToken,
+        Accept: "application/json",
+      },
+      body: JSON.stringify(payload),
+    },
+  );
+  return parsePilotJsonOrThrow<InventoryTransactionDto>(response);
+}
+
+export async function fetchSiteMaterialRequirements(
+  siteId: string,
+  baseUrl = "",
+): Promise<MaterialRequirementsDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/inventory/sites/${encodeURIComponent(siteId)}/requirements`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    },
+  );
+  return parsePilotJsonOrThrow<MaterialRequirementsDto>(response);
+}

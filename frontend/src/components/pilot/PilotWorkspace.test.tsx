@@ -469,4 +469,135 @@ describe("PilotWorkspace", () => {
     expect(screen.getByRole("button", { name: "Başlat" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Gerçekleşme Kaydet" })).toBeInTheDocument();
   });
+
+  it("displays site inventory balances, shortages, and posts receipt on Stok & BOM tab", async () => {
+    let receiptPosted = false;
+    let postedCsrf: string | undefined;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const headers = (init?.headers as Record<string, string> | undefined) ?? {};
+
+      if (url.endsWith("/api/v1/me")) {
+        return makeJsonResponse({
+          user: {
+            user_id: "u-wh",
+            company_id: "comp-a",
+            email: "warehouse@a.example",
+            full_name: "Veli Depocu",
+            role: "warehouse",
+            site_ids: [SITE_A1.id],
+            permissions: ["sites:read", "plans:read", "inventory:read", "inventory:write"],
+          },
+          csrf_token: "csrf-wh-7",
+        });
+      }
+      if (url.endsWith("/api/v1/sites")) {
+        return makeJsonResponse([SITE_A1]);
+      }
+      if (url.includes("/api/v1/plans")) {
+        return makeJsonResponse([]);
+      }
+      if (url.includes("/api/v1/optimization-runs")) {
+        return makeJsonResponse([]);
+      }
+      if (url.includes("/api/v1/inventory/sites/") && url.endsWith("/balances")) {
+        return makeJsonResponse([
+          {
+            balance_id: "bal-1",
+            site_id: SITE_A1.id,
+            material_id: "mat-1",
+            material_code: "YARN-PP-1",
+            material_name: "Polipropilen İplik",
+            base_uom: "kg",
+            on_hand: receiptPosted ? "250.0000" : "150.0000",
+            reserved: "20.0000",
+            available: receiptPosted ? "230.0000" : "130.0000",
+            row_version: receiptPosted ? 2 : 1,
+            updated_at: "2026-12-16T10:00:00Z",
+          },
+        ]);
+      }
+      if (url.includes("/api/v1/inventory/sites/") && url.endsWith("/transactions") && init?.method === "POST") {
+        receiptPosted = true;
+        postedCsrf = headers["X-CSRF-Token"];
+        return makeJsonResponse(
+          {
+            id: "tx-9",
+            site_id: SITE_A1.id,
+            material_id: "mat-1",
+            material_code: "YARN-PP-1",
+            material_name: "Polipropilen İplik",
+            base_uom: "kg",
+            transaction_type: "receipt",
+            quantity: "100",
+            source_type: "manual",
+            reference_code: "IRS-77",
+            occurred_at: "2026-12-16T11:00:00Z",
+            created_by: "u-wh",
+            on_hand: "250.0000",
+            reserved: "20.0000",
+            available: "230.0000",
+            balance_row_version: 2,
+          },
+          201,
+        );
+      }
+      if (url.includes("/api/v1/inventory/sites/") && url.endsWith("/transactions")) {
+        return makeJsonResponse([]);
+      }
+      if (url.includes("/api/v1/inventory/sites/") && url.endsWith("/requirements")) {
+        return makeJsonResponse({
+          site_id: SITE_A1.id,
+          open_order_count: 2,
+          total_materials_required: 1,
+          shortage_material_count: receiptPosted ? 0 : 1,
+          missing_bom_products: ["CARP-NO-BOM"],
+          rows: [
+            {
+              material_id: "mat-1",
+              material_code: "YARN-PP-1",
+              material_name: "Polipropilen İplik",
+              base_uom: "kg",
+              required_quantity: "200.0000",
+              on_hand: receiptPosted ? "250.0000" : "150.0000",
+              reserved: "20.0000",
+              available: receiptPosted ? "230.0000" : "130.0000",
+              shortage_quantity: receiptPosted ? "0.0000" : "70.0000",
+              is_sufficient: receiptPosted,
+              contributing_orders: ["ORD-INV-1"],
+            },
+          ],
+        });
+      }
+      return makeJsonResponse({ detail: "Unexpected" }, 500);
+    });
+
+    render(<PilotWorkspace />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Veli Depocu/)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("tab", { name: "Stok & BOM" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Polipropilen İplik")).toBeInTheDocument();
+      expect(screen.getByText(/Eksik: 70.0000/)).toBeInTheDocument();
+      expect(screen.getByText(/CARP-NO-BOM/)).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText("Stok Hareket Miktarı"), {
+      target: { value: "100" },
+    });
+    fireEvent.change(screen.getByLabelText("Stok Referans Kodu"), {
+      target: { value: "IRS-77" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Hareketi Kaydet" }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Yeterli \(0\)/)).toBeInTheDocument();
+    });
+    expect(postedCsrf).toBe("csrf-wh-7");
+  });
 });
