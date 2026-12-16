@@ -12,11 +12,12 @@ import {
   type UserSummaryDto,
 } from "../../api/pilotClient";
 import { ImportWizard } from "../ImportWizard";
+import { PilotExecutionPanel } from "./PilotExecutionPanel";
 import { PilotLoginForm } from "./PilotLoginForm";
 import { PilotOptimizationPanel } from "./PilotOptimizationPanel";
 import { PilotPlanBoard } from "./PilotPlanBoard";
 
-type PilotTab = "plans" | "optimize" | "import";
+type PilotTab = "plans" | "optimize" | "execution" | "import";
 
 export interface PilotWorkspaceProps {
   baseUrl?: string;
@@ -215,6 +216,15 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
             <button
               type="button"
               role="tab"
+              aria-selected={activeTab === "execution"}
+              className={`btn-tab ${activeTab === "execution" ? "tab-active" : ""}`}
+              onClick={() => setActiveTab("execution")}
+            >
+              Saha & Gerçekleşen KPI
+            </button>
+            <button
+              type="button"
+              role="tab"
               aria-selected={activeTab === "import"}
               className={`btn-tab ${activeTab === "import" ? "tab-active" : ""}`}
               onClick={() => setActiveTab("import")}
@@ -242,6 +252,17 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
               permissions={session.user.permissions}
               csrfToken={session.csrfToken}
               onRunsChanged={() => loadSiteResources(selectedSite.id)}
+              baseUrl={baseUrl}
+            />
+          )}
+
+          {activeTab === "execution" && (
+            <PilotExecutionPanel
+              siteId={selectedSite.id}
+              siteTimezone={selectedSite.timezone}
+              plans={plans}
+              permissions={session.user.permissions}
+              csrfToken={session.csrfToken}
               baseUrl={baseUrl}
             />
           )}

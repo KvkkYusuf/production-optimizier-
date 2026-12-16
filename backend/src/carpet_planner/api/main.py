@@ -23,6 +23,7 @@ from carpet_planner.api.demo_service import (
     run_demo_comparison,
     run_demo_reschedule,
 )
+from carpet_planner.api.execution_routes import router as execution_router
 from carpet_planner.api.import_routes import router as import_router
 from carpet_planner.api.ops_routes import router as ops_router
 from carpet_planner.api.optimization_routes import router as optimization_router
@@ -45,7 +46,13 @@ from carpet_planner.observability.metrics import (
 )
 from carpet_planner.worker.queue import OptimizationJobQueue
 
-_NO_STORE_PREFIXES = ("/api/v1/auth/", "/api/v1/me", "/api/v1/audit-logs", "/api/v1/ops/")
+_NO_STORE_PREFIXES = (
+    "/api/v1/auth/",
+    "/api/v1/me",
+    "/api/v1/audit-logs",
+    "/api/v1/ops/",
+    "/api/v1/execution/",
+)
 _HTTP_LOGGER = logging.getLogger("carpet_planner.http")
 
 
@@ -172,6 +179,7 @@ def create_app(
     application.include_router(plan_router)
     application.include_router(resource_router)
     application.include_router(ops_router)
+    application.include_router(execution_router)
 
     @application.get("/health", response_model=HealthResponse)
     def health() -> HealthResponse:

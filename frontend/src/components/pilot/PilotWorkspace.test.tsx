@@ -304,4 +304,169 @@ describe("PilotWorkspace", () => {
       expect(screen.getByText("Pilot Hesabı ile Giriş Yap")).toBeInTheDocument();
     });
   });
+
+  it("renders shop-floor worklist and honest Plan-vs-Actual KPI report on execution tab", async () => {
+    const activePlan: PlanDto = {
+      id: "plan-active-9",
+      site_id: SITE_A1.id,
+      plan_name: "Aktif Pilot Plan",
+      version_no: 2,
+      horizon_start: "2026-12-15T05:00:00Z",
+      horizon_end: "2026-12-18T05:00:00Z",
+      status: "active",
+      row_version: 2,
+      objective_config: {},
+      solver_status: "OPTIMAL",
+      objective_value: "120.0",
+      created_by: "u-planner",
+      approved_by: "u-pm",
+      approved_at: "2026-12-14T16:00:00Z",
+      created_at: "2026-12-14T15:00:00Z",
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/v1/me")) {
+        return makeJsonResponse({
+          user: {
+            user_id: "u-op",
+            company_id: "comp-a",
+            email: "operator@a.example",
+            full_name: "Ali Operatör",
+            role: "operator",
+            site_ids: [SITE_A1.id],
+            permissions: ["sites:read", "plans:read", "actuals:write"],
+          },
+          csrf_token: "csrf-op-1",
+        });
+      }
+      if (url.endsWith("/api/v1/sites")) {
+        return makeJsonResponse([SITE_A1]);
+      }
+      if (url.includes("/api/v1/plans") && !url.includes("kpi-report")) {
+        return makeJsonResponse([activePlan]);
+      }
+      if (url.includes("/api/v1/optimization-runs")) {
+        return makeJsonResponse([]);
+      }
+      if (url.includes("/api/v1/execution/sites/") && url.endsWith("/worklist")) {
+        return makeJsonResponse({
+          site_id: SITE_A1.id,
+          active_plan_id: activePlan.id,
+          active_plan_name: activePlan.plan_name,
+          active_plan_version: 2,
+          items: [
+            {
+              assignment_id: "asgn-1",
+              plan_id: activePlan.id,
+              order_id: "ord-1",
+              order_no: "ORD-PILOT-1",
+              order_line_id: "line-1",
+              product_code: "CARP-01",
+              operation_code: "WEAVE",
+              operation_name: "Dokuma",
+              sequence_no: 1,
+              machine_id: "m-1",
+              machine_code: "L01",
+              machine_name: "Tezgah 1",
+              assigned_quantity: "100.0000",
+              starts_at: "2026-12-15T06:00:00Z",
+              ends_at: "2026-12-15T08:00:00Z",
+              setup_minutes: 10,
+              status: "planned",
+              requested_due_at: "2026-12-15T14:00:00Z",
+              actual_started_at: null,
+              actual_ended_at: null,
+              good_quantity: "0",
+              scrap_quantity: "0",
+              downtime_minutes: 0,
+              energy_kwh: null,
+            },
+          ],
+        });
+      }
+      if (url.includes(`/api/v1/execution/plans/${activePlan.id}/kpi-report`)) {
+        return makeJsonResponse({
+          plan_id: activePlan.id,
+          plan_name: "Aktif Pilot Plan v2",
+          period_start_utc: "2026-12-15T06:00:00Z",
+          period_end_utc: "2026-12-15T08:00:00Z",
+          adherence_tolerance_minutes: 15,
+          schedule_adherence: {
+            value: 0.75,
+            numerator: 3,
+            denominator: 4,
+            unit: "ratio",
+            basis: "ops within +15 min",
+            unavailable_reason: null,
+          },
+          on_time_delivery: {
+            value: null,
+            numerator: null,
+            denominator: 0,
+            unit: "ratio",
+            basis: "completed orders",
+            unavailable_reason: "No planned orders are fully completed with actual end timestamps.",
+          },
+          scrap_rate: {
+            value: 0.05,
+            numerator: 5,
+            denominator: 100,
+            unit: "ratio",
+            basis: "scrap / total",
+            unavailable_reason: null,
+          },
+          machine_utilization: {
+            value: 0.9,
+            numerator: 90,
+            denominator: 100,
+            unit: "ratio",
+            basis: "productive / elapsed",
+            unavailable_reason: null,
+          },
+          energy_per_good_unit: {
+            value: null,
+            numerator: null,
+            denominator: 95,
+            unit: "kWh/unit",
+            basis: "energy / good",
+            unavailable_reason: "Energy meter readings missing for one or more actual records.",
+          },
+          planned_makespan_minutes: 120,
+          actual_makespan_minutes: 130,
+          total_good_quantity: 95,
+          total_scrap_quantity: 5,
+          total_downtime_minutes: 10,
+          data_quality: {
+            planned_operations_count: 1,
+            operations_with_actuals_count: 1,
+            completed_operations_count: 0,
+            missing_actuals_count: 0,
+            energy_measured_count: 0,
+            total_downtime_minutes: 10,
+            warnings: ["Energy telemetry missing."],
+          },
+          operations: [],
+        });
+      }
+      return makeJsonResponse({ detail: "Unexpected" }, 500);
+    });
+
+    render(<PilotWorkspace />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Ali Operatör/)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("tab", { name: "Saha & Gerçekleşen KPI" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("ORD-PILOT-1")).toBeInTheDocument();
+      expect(screen.getByText("%75.0")).toBeInTheDocument();
+      expect(screen.getByText("%5.0")).toBeInTheDocument();
+      expect(screen.getAllByText("Ölçüm yok").length).toBeGreaterThanOrEqual(1);
+    });
+    expect(screen.getByRole("button", { name: "Başlat" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Gerçekleşme Kaydet" })).toBeInTheDocument();
+  });
 });

@@ -314,3 +314,205 @@ export async function cancelOptimizationRun(
   );
   return parsePilotJsonOrThrow<OptimizationRunDto>(response);
 }
+
+export interface WorklistItemDto {
+  assignment_id: string;
+  plan_id: string;
+  order_id: string;
+  order_no: string;
+  order_line_id: string;
+  product_code: string;
+  operation_code: string;
+  operation_name: string;
+  sequence_no: number;
+  machine_id: string;
+  machine_code: string;
+  machine_name: string;
+  assigned_quantity: string;
+  starts_at: string;
+  ends_at: string;
+  setup_minutes: number;
+  status: string;
+  requested_due_at: string;
+  actual_started_at: string | null;
+  actual_ended_at: string | null;
+  good_quantity: string;
+  scrap_quantity: string;
+  downtime_minutes: number;
+  energy_kwh: string | null;
+}
+
+export interface OperatorWorklistDto {
+  site_id: string;
+  active_plan_id: string | null;
+  active_plan_name: string | null;
+  active_plan_version: number | null;
+  items: WorklistItemDto[];
+}
+
+export interface ExecutionActualDto {
+  actual_id: string;
+  assignment_id: string;
+  plan_id: string;
+  assignment_status: string;
+  order_line_id: string;
+  order_line_completed_quantity: string;
+  started_at: string | null;
+  ended_at: string | null;
+  good_quantity: string;
+  scrap_quantity: string;
+  downtime_minutes: number;
+  downtime_reason: string | null;
+  energy_kwh: string | null;
+}
+
+export interface RecordActualPayloadDto {
+  started_at?: string | null;
+  ended_at: string;
+  good_quantity: string;
+  scrap_quantity: string;
+  downtime_minutes: number;
+  downtime_reason?: string | null;
+  energy_kwh?: string | null;
+  mark_completed: boolean;
+}
+
+export interface MeasuredKpiDto {
+  value: number | null;
+  numerator: number | null;
+  denominator: number | null;
+  unit: string;
+  basis: string;
+  unavailable_reason: string | null;
+}
+
+export interface OperationVarianceDto {
+  assignment_id: string;
+  order_no: string;
+  product_code: string;
+  operation_code: string;
+  sequence_no: number;
+  machine_code: string;
+  assignment_status: string;
+  planned_start_utc: string;
+  planned_end_utc: string;
+  actual_start_utc: string | null;
+  actual_end_utc: string | null;
+  start_delay_minutes: number | null;
+  end_delay_minutes: number | null;
+  planned_duration_minutes: number;
+  actual_duration_minutes: number | null;
+  planned_quantity: number;
+  good_quantity: number;
+  scrap_quantity: number;
+  downtime_minutes: number;
+  energy_kwh: number | null;
+  adherent: boolean | null;
+  has_actual: boolean;
+}
+
+export interface ExecutionDataQualityDto {
+  planned_operations_count: number;
+  operations_with_actuals_count: number;
+  completed_operations_count: number;
+  missing_actuals_count: number;
+  energy_measured_count: number;
+  total_downtime_minutes: number;
+  warnings: string[];
+}
+
+export interface PlanVsActualReportDto {
+  plan_id: string;
+  plan_name: string;
+  period_start_utc: string | null;
+  period_end_utc: string | null;
+  adherence_tolerance_minutes: number;
+  schedule_adherence: MeasuredKpiDto;
+  on_time_delivery: MeasuredKpiDto;
+  scrap_rate: MeasuredKpiDto;
+  machine_utilization: MeasuredKpiDto;
+  energy_per_good_unit: MeasuredKpiDto;
+  planned_makespan_minutes: number | null;
+  actual_makespan_minutes: number | null;
+  total_good_quantity: number;
+  total_scrap_quantity: number;
+  total_downtime_minutes: number;
+  data_quality: ExecutionDataQualityDto;
+  operations: OperationVarianceDto[];
+}
+
+export async function fetchOperatorWorklist(
+  siteId: string,
+  baseUrl = "",
+): Promise<OperatorWorklistDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/execution/sites/${encodeURIComponent(siteId)}/worklist`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    },
+  );
+  return parsePilotJsonOrThrow<OperatorWorklistDto>(response);
+}
+
+export async function startAssignment(
+  assignmentId: string,
+  csrfToken: string,
+  startedAt?: string,
+  baseUrl = "",
+): Promise<ExecutionActualDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/execution/assignments/${encodeURIComponent(assignmentId)}/start`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": csrfToken,
+        Accept: "application/json",
+      },
+      body: JSON.stringify(startedAt ? { started_at: startedAt } : {}),
+    },
+  );
+  return parsePilotJsonOrThrow<ExecutionActualDto>(response);
+}
+
+export async function recordAssignmentActual(
+  assignmentId: string,
+  payload: RecordActualPayloadDto,
+  csrfToken: string,
+  baseUrl = "",
+): Promise<ExecutionActualDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/execution/assignments/${encodeURIComponent(assignmentId)}/record-actual`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": csrfToken,
+        Accept: "application/json",
+      },
+      body: JSON.stringify(payload),
+    },
+  );
+  return parsePilotJsonOrThrow<ExecutionActualDto>(response);
+}
+
+export async function fetchPlanKpiReport(
+  planId: string,
+  toleranceMinutes = 15,
+  baseUrl = "",
+): Promise<PlanVsActualReportDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/execution/plans/${encodeURIComponent(planId)}/kpi-report` +
+      `?adherence_tolerance_minutes=${encodeURIComponent(String(toleranceMinutes))}`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    },
+  );
+  return parsePilotJsonOrThrow<PlanVsActualReportDto>(response);
+}
