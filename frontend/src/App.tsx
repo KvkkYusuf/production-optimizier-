@@ -11,11 +11,14 @@ import { GanttChart, operationKey } from "./components/GanttChart";
 import { KpiComparisonCards } from "./components/KpiComparisonCards";
 import { OperationDetailPanel } from "./components/OperationDetailPanel";
 import { OrderSummaryTable } from "./components/OrderSummaryTable";
+import { PilotWorkspace } from "./components/pilot/PilotWorkspace";
 import { ReschedulePanel } from "./components/ReschedulePanel";
 
 type PlanViewMode = "optimized" | "baseline" | "rescheduled";
+type WorkspaceMode = "demo" | "pilot";
 
 export function App() {
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("demo");
   const [data, setData] = useState<DemoCompareResponse | null>(null);
   const [rescheduleData, setRescheduleData] = useState<DemoRescheduleResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -116,37 +119,64 @@ export function App() {
         </div>
 
         <div className="header-controls">
-          <label htmlFor="solver-time-select">CP-SAT Süre Sınırı:</label>
-          <select
-            id="solver-time-select"
-            value={String(maxTimeSeconds)}
-            onChange={(e) => setMaxTimeSeconds(Number(e.target.value))}
-            disabled={loading}
-          >
-            <option value="3">3 sn</option>
-            <option value="6">6 sn</option>
-            <option value="10">10 sn</option>
-          </select>
-          <button
-            type="button"
-            className="btn-primary"
-            onClick={() => void loadComparison(maxTimeSeconds)}
-            disabled={loading || rescheduling}
-          >
-            {loading ? "Hesaplanıyor..." : "Yeniden Karşılaştır"}
-          </button>
-          <button
-            type="button"
-            className="btn-warn"
-            onClick={() => void runBreakdownScenario(maxTimeSeconds)}
-            disabled={loading || rescheduling}
-          >
-            {rescheduling ? "Arıza Planlanıyor..." : "Arıza Senaryosu (L03)"}
-          </button>
+          <div className="mode-switcher" role="group" aria-label="Çalışma modu">
+            <button
+              type="button"
+              className={`btn-tab ${workspaceMode === "demo" ? "tab-active" : ""}`}
+              onClick={() => setWorkspaceMode("demo")}
+              aria-pressed={workspaceMode === "demo"}
+            >
+              Demo Modu
+            </button>
+            <button
+              type="button"
+              className={`btn-tab ${workspaceMode === "pilot" ? "tab-active" : ""}`}
+              onClick={() => setWorkspaceMode("pilot")}
+              aria-pressed={workspaceMode === "pilot"}
+            >
+              Pilot Çalışma Alanı
+            </button>
+          </div>
+
+          {workspaceMode === "demo" && (
+            <>
+              <label htmlFor="solver-time-select">CP-SAT Süre Sınırı:</label>
+              <select
+                id="solver-time-select"
+                value={String(maxTimeSeconds)}
+                onChange={(e) => setMaxTimeSeconds(Number(e.target.value))}
+                disabled={loading}
+              >
+                <option value="3">3 sn</option>
+                <option value="6">6 sn</option>
+                <option value="10">10 sn</option>
+              </select>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => void loadComparison(maxTimeSeconds)}
+                disabled={loading || rescheduling}
+              >
+                {loading ? "Hesaplanıyor..." : "Yeniden Karşılaştır"}
+              </button>
+              <button
+                type="button"
+                className="btn-warn"
+                onClick={() => void runBreakdownScenario(maxTimeSeconds)}
+                disabled={loading || rescheduling}
+              >
+                {rescheduling ? "Arıza Planlanıyor..." : "Arıza Senaryosu (L03)"}
+              </button>
+            </>
+          )}
         </div>
       </header>
 
-      {errorMsg && (
+      {workspaceMode === "pilot" ? (
+        <PilotWorkspace />
+      ) : (
+        <>
+          {errorMsg && (
         <section className="error-panel" role="alert">
           <h2>Karşılaştırma yüklenemedi</h2>
           <p>{errorMsg}</p>
@@ -253,6 +283,8 @@ export function App() {
             warnings={data.warnings}
           />
         </main>
+      )}
+        </>
       )}
     </div>
   );

@@ -1,13 +1,11 @@
 # Durum (en fazla 30 satır)
 - Aktif kart: S5.1 (C — Pilot: Pilot fabrika bul, demo göster | Yazılı pilot anlaşması)
-- Son tamamlanan: DB + CP-SAT Worker köprüsü (ADR-001 Dramatiq/Redis + db_loader + kooperatif iptal + yetki yeniden doğrulamalı worker -> taslak plan + PlanAssignment)
+- Son tamamlanan: Pilot Frontend Çalışma Alanı (cookie auth + tesis seçimi + plan onay/aktif plan geçişi + asenkron CP-SAT paneli + ImportWizard, Demo modundan izole)
 - Bekleyen karar: yok (ADR-001/002/003 kabul edildi; Faz 1 S5.2'de gerçek fabrika verisiyle açılacak)
 - Gerçek fabrika verisi: yok (S5.1 yazılı anlaşma + S5.2 keşif bekleniyor)
-- Son PostgreSQL 17 doğrulaması (Docker ephemeral):
+- Son PostgreSQL 17 doğrulaması (Docker ephemeral, S4.5+Worker):
   - `pytest` (migrations, auth/tenancy, import, plan approval, privacy, optimization worker): **17 passed**
   - `scripts/backup_restore_drill.py` -> `status: passed` (31 tablo, 77903 B, 7.438s)
 - Son tam paket kontrolü (sandboxed):
-  - `.venv\Scripts\pytest.exe backend/tests -v` -> 67 passed, 15 skipped (TEST_DATABASE_URL olmadan)
-  - `.venv\Scripts\ruff.exe check backend scripts` -> All checks passed!
-  - `.venv\Scripts\mypy.exe --config-file backend/pyproject.toml backend/src` -> Success: no issues found in 55 source files
-  - Frontend (`npm run typecheck`, `npm run test`, `npm run build`) -> 7 passed, build temiz
+  - Backend: `pytest` -> 67 passed, 15 skipped (TEST_DATABASE_URL olmadan); `ruff` -> All checks passed!; `mypy` -> 0 issues (55 files)
+  - Frontend: `npm run typecheck`, `npm run test` (**10 passed / 3 dosya**), `npm run build` (47 modül temiz)
