@@ -1,14 +1,12 @@
 # Durum (en fazla 30 satır)
-- Aktif kart: S4.1 (B — Pilot hazırlığı; S5.1 pilot fabrika görüşmeleri ROADMAP gereği başlatılabilir)
-- Son tamamlanan: S3.3 (5 dakikalık satış senaryosu, başlatıcı ve canlı HTTP uçtan uca prova; A — Demo aşaması tamam)
+- Aktif kart: S4.2 (B — Pilot hazırlığı: Login, rol, tesis yetkisi, audit)
+- Son tamamlanan: S4.1 (SQLAlchemy 2.x 30 tablo + Alembic 02/02a migration; PostgreSQL 17 upgrade/downgrade/upgrade ve kısıt testleri geçti)
 - Bekleyen karar: yok (ADR-001/002/003 kabul edildi; Faz 1 S5.2'ye ertelendi)
-- Gerçek fabrika verisi: yok (pilotta S5.2'de alınacak; A aşaması yalnız kurgusal demo verisiyle)
-- Son canlı prova (`scripts/rehearse_demo.py`):
-  - /health OK, /demo/dataset OK (6 makine, 26 sipariş, 3 uyarı)
-  - /demo/compare OK (6.08s, FEASIBLE, setup_delta=-900 dk, weighted_late_delta=-14136 dk)
-  - /demo/reschedule OK (10.17s, FEASIBLE, completed_frozen=3, reassigned=19, shifted=19)
-- Son test:
-  - `.venv\Scripts\pytest.exe backend/tests -v` -> 37 passed (32.05s)
+- Gerçek fabrika verisi: yok (pilotta S5.2'de alınacak; S4.1–S4.5 bitmeden gerçek veri yok)
+- Son PostgreSQL 17 testi (Docker ephemeral):
+  - `.venv\Scripts\pytest.exe backend/tests/test_migrations.py -v` -> 4 passed (upgrade/downgrade/upgrade + tenant FK + uq_active_plan + uq_capability)
+  - `alembic upgrade head` -> `alembic downgrade base` -> `alembic upgrade head` temiz
+- Son tam paket kontrolü:
+  - `.venv\Scripts\pytest.exe backend/tests -v` -> 39 passed, 2 skipped (TEST_DATABASE_URL olmadan)
   - `.venv\Scripts\ruff.exe check backend scripts` -> All checks passed!
-  - `.venv\Scripts\mypy.exe --config-file backend/pyproject.toml backend/src` -> Success: no issues found in 21 source files
-  - `frontend`: `npm run typecheck` (0 hata), `npm run test` (5 passed), `npm run build` (clean)
+  - `.venv\Scripts\mypy.exe --config-file backend/pyproject.toml backend/src` -> Success: no issues found in 24 source files
