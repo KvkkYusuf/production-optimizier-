@@ -1,10 +1,14 @@
 # Durum (en fazla 30 satır)
-- Aktif kart: S3.3
-- Son tamamlanan: S3.2 (Arıza senaryosu yeniden planlama motoru, API ve UI)
+- Aktif kart: S4.1 (B — Pilot hazırlığı; S5.1 pilot fabrika görüşmeleri ROADMAP gereği başlatılabilir)
+- Son tamamlanan: S3.3 (5 dakikalık satış senaryosu, başlatıcı ve canlı HTTP uçtan uca prova; A — Demo aşaması tamam)
 - Bekleyen karar: yok (ADR-001/002/003 kabul edildi; Faz 1 S5.2'ye ertelendi)
-- Gerçek fabrika verisi: yok (pilotta S5.2'de alınacak; A aşaması demo verisiyle)
+- Gerçek fabrika verisi: yok (pilotta S5.2'de alınacak; A aşaması yalnız kurgusal demo verisiyle)
+- Son canlı prova (`scripts/rehearse_demo.py`):
+  - /health OK, /demo/dataset OK (6 makine, 26 sipariş, 3 uyarı)
+  - /demo/compare OK (6.08s, FEASIBLE, setup_delta=-900 dk, weighted_late_delta=-14136 dk)
+  - /demo/reschedule OK (10.17s, FEASIBLE, completed_frozen=3, reassigned=19, shifted=19)
 - Son test:
-  - `.venv\Scripts\pytest.exe backend/tests -v` -> 37 passed (31.94s)
-  - `.venv\Scripts\ruff.exe check backend` -> All checks passed!
-  - `.venv\Scripts\mypy.exe --config-file backend/pyproject.toml backend/src` -> Success: no issues found in 20 source files
+  - `.venv\Scripts\pytest.exe backend/tests -v` -> 37 passed (32.05s)
+  - `.venv\Scripts\ruff.exe check backend scripts` -> All checks passed!
+  - `.venv\Scripts\mypy.exe --config-file backend/pyproject.toml backend/src` -> Success: no issues found in 21 source files
   - `frontend`: `npm run typecheck` (0 hata), `npm run test` (5 passed), `npm run build` (clean)

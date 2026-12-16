@@ -12,12 +12,12 @@ from typing import Literal
 
 from ortools.sat.python import cp_model
 
-from carpet_planner.analytics.comparison import PlanKpiReport, compute_plan_kpis
 from carpet_planner.calendars.machine_calendar import MachineCalendar
 from carpet_planner.optimization.cpsat_scheduler import (
     _build_calendar_tables,
     _link_working_to_wall_clock,
 )
+from carpet_planner.planning.kpi import PlanKpiReport, compute_plan_kpis
 from carpet_planner.planning.models import (
     DowntimeEvent,
     MachineCapability,
