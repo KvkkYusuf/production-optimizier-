@@ -1,0 +1,44 @@
+csv_file,column_name,target_pg_table,target_pg_column,data_type,unit_or_format,required,validation_rule,owner_role
+products.csv,product_code,products,code,string,max 80 chars,true,unique per company,planner
+products.csv,pattern_code,products,pattern_code,string,max 80 chars,true,non-empty string,planner
+products.csv,color_code,products,color_code,string,max 80 chars,true,non-empty string,planner
+products.csv,uom,products,base_uom,enum,m2|adet|m|kg,true,must match product capabilities and orders,planner
+machine-capabilities.csv,site_code,sites,name,string,non-empty site label,true,must match site scope,planner
+machine-capabilities.csv,machine_code,machines,code,string,max 80 chars,true,active site machine code,planner
+machine-capabilities.csv,machine_group,machine_groups,code,string,max 80 chars,true,matches routing machine_group,planner
+machine-capabilities.csv,operation_code,operations,code,string,max 80 chars,true,company operation code,planner
+machine-capabilities.csv,product_code,products,code,string,max 80 chars,true,must exist in products.csv,planner
+machine-capabilities.csv,rate_per_hour,machine_capabilities,rate_per_hour,decimal,positive > 0,true,net throughput per working hour,production_manager
+machine-capabilities.csv,rate_uom,machine_capabilities,rate_uom,enum,m2|adet|m|kg,true,must equal product uom,planner
+machine-capabilities.csv,setup_minutes,machine_capabilities,setup_time_minutes,integer,>= 0 minutes,true,non-negative setup time,production_manager
+machine-capabilities.csv,data_owner,audit_metadata,data_owner,string,named factory owner,true,never demo/synthetic/blank,production_manager
+machine-capabilities.csv,verified,audit_metadata,verified,boolean,true|false,true,must be true for pilot exit,production_manager
+product-routing.csv,product_code,products,code,string,max 80 chars,true,must exist in products.csv,planner
+product-routing.csv,sequence_no,product_operations,sequence_no,integer,> 0 strictly increasing,true,unique per product_code,planner
+product-routing.csv,operation_code,operations,code,string,max 80 chars,true,valid operation step,planner
+product-routing.csv,machine_group,product_operations,machine_group_code,string,max 80 chars,true,compatible group must exist in capabilities,planner
+product-routing.csv,fixed_setup_minutes,product_operations,fixed_setup_minutes,integer,>= 0 minutes,true,non-negative integer,production_manager
+product-routing.csv,min_wait_minutes,product_operations,min_wait_minutes,integer,>= 0 minutes,true,cooling/drying wait before next step,production_manager
+product-routing.csv,verified,audit_metadata,verified,boolean,true|false,true,must be true for pilot exit,production_manager
+setup-transitions.csv,machine_code,machines,code,string,max 80 chars,true,must exist in machine-capabilities.csv,planner
+setup-transitions.csv,from_pattern_color,setup_transitions,from_key,string,<pattern>-<color>,true,must match product pattern-color key,production_manager
+setup-transitions.csv,to_pattern_color,setup_transitions,to_key,string,<pattern>-<color>,true,must match product pattern-color key,production_manager
+setup-transitions.csv,minutes,setup_transitions,minutes,integer,>= 0 minutes,true,complete matrix for transition machines,production_manager
+setup-transitions.csv,verified,audit_metadata,verified,boolean,true|false,true,must be true for pilot exit,production_manager
+shifts.csv,machine_code,machines,code,string,max 80 chars,true,all eligible machines need shifts,planner
+shifts.csv,shift_name,shifts,name,string,max 100 chars,true,non-empty shift label,production_manager
+shifts.csv,weekday,machine_shifts,weekday,integer,1=Mon..7=Sun,true,valid weekday 1..7,production_manager
+shifts.csv,start_time,shifts,start_time,time,HH:MM (24h),true,local site timezone,production_manager
+shifts.csv,end_time,shifts,end_time,time,HH:MM (00:00=24:00),true,overnight split via crosses_midnight in DB,production_manager
+sample-orders.csv,order_no,orders,order_no,string,max 100 chars,true,unique per site,planner
+sample-orders.csv,site_code,sites,name,string,non-empty site label,true,must exist in capabilities,planner
+sample-orders.csv,product_code,products,code,string,max 80 chars,true,must exist in products.csv and routing,planner
+sample-orders.csv,quantity,order_lines,quantity,decimal,> 0,true,positive order quantity,planner
+sample-orders.csv,uom,products,base_uom,enum,m2|adet|m|kg,true,must match product uom,planner
+sample-orders.csv,requested_due_at,orders,requested_due_at,datetime,ISO-8601 UTC (Z/+03:00),true,explicit timezone required,planner
+sample-orders.csv,priority,orders,priority,integer,1 (highest)..5 (lowest),true,valid integer 1..5,production_manager
+downtime.csv,machine_code,machines,code,string,max 80 chars,false,must exist in machines if present,maintenance
+downtime.csv,event_type,machine_calendar_events,event_type,enum,breakdown|maintenance|planned_maintenance,false,allowed downtime type,maintenance
+downtime.csv,starts_at,machine_calendar_events,starts_at,datetime,ISO-8601 UTC,false,ends_at > starts_at,maintenance
+downtime.csv,ends_at,machine_calendar_events,ends_at,datetime,ISO-8601 UTC,false,strictly after starts_at,maintenance
+downtime.csv,reason,machine_calendar_events,reason,text,plain description,false,optional reason text,maintenance

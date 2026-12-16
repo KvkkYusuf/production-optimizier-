@@ -1,0 +1,253 @@
+import { type FormEvent, useState } from "react";
+import {
+  cancelOptimizationRun,
+  enqueueOptimizationRun,
+  PilotApiError,
+  type OptimizationRunDto,
+} from "../../api/pilotClient";
+import { formatSiteDateTime } from "../../utils/formatters";
+
+export interface PilotOptimizationPanelProps {
+  siteId: string;
+  siteTimezone: string;
+  runs: OptimizationRunDto[];
+  permissions: string[];
+  csrfToken: string;
+  onRunsChanged: () => Promise<void>;
+  baseUrl?: string;
+}
+
+export function PilotOptimizationPanel({
+  siteId,
+  siteTimezone,
+  runs,
+  permissions,
+  csrfToken,
+  onRunsChanged,
+  baseUrl = "",
+}: PilotOptimizationPanelProps) {
+  const [planName, setPlanName] = useState<string>("Pilot Üretim Planı");
+  const [horizonStart, setHorizonStart] = useState<string>("2026-12-14T05:00:00Z");
+  const [horizonEnd, setHorizonEnd] = useState<string>("2026-12-21T05:00:00Z");
+  const [maxTimeSeconds, setMaxTimeSeconds] = useState<number>(15);
+  const [includeDowntime, setIncludeDowntime] = useState<boolean>(true);
+  const [submitting, setSubmitting] = useState<boolean>(false);
+  const [busyRunId, setBusyRunId] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [issues, setIssues] = useState<Array<Record<string, unknown>>>([]);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+
+  const canCreate = permissions.includes("plans:create");
+
+  const handleEnqueue = async (e: FormEvent) => {
+    e.preventDefault();
+    setSubmitting(true);
+    setErrorMsg(null);
+    setIssues([]);
+    setStatusMsg(null);
+    try {
+      const created = await enqueueOptimizationRun(
+        {
+          site_id: siteId,
+          plan_name: planName.trim(),
+          horizon_start: horizonStart.trim(),
+          horizon_end: horizonEnd.trim(),
+          max_time_seconds: maxTimeSeconds,
+          include_downtime: includeDowntime,
+        },
+        csrfToken,
+        baseUrl,
+      );
+      setStatusMsg(`Optimizasyon işi kuyruğa alındı (${created.id}).`);
+      await onRunsChanged();
+    } catch (err) {
+      if (err instanceof PilotApiError && err.issues) {
+        setIssues(err.issues);
+      }
+      setErrorMsg(err instanceof Error ? err.message : "Optimizasyon işi başlatılamadı.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCancel = async (runId: string) => {
+    setBusyRunId(runId);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      await cancelOptimizationRun(runId, csrfToken, baseUrl);
+      setStatusMsg(`Optimizasyon işi iptal edildi (${runId}).`);
+      await onRunsChanged();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "İptal işlemi başarısız oldu.");
+    } finally {
+      setBusyRunId(null);
+    }
+  };
+
+  return (
+    <section className="pilot-card" aria-label="Asenkron CP-SAT Optimizasyon">
+      <h3>Asenkron CP-SAT Optimizasyon Çalıştırma</h3>
+
+      {canCreate && (
+        <form className="pilot-opt-form" onSubmit={(e) => void handleEnqueue(e)}>
+          <div className="pilot-form-grid">
+            <div className="pilot-field">
+              <label htmlFor="opt-plan-name">Plan Adı</label>
+              <input
+                id="opt-plan-name"
+                type="text"
+                value={planName}
+                onChange={(e) => setPlanName(e.target.value)}
+                disabled={submitting}
+                required
+              />
+            </div>
+            <div className="pilot-field">
+              <label htmlFor="opt-horizon-start">Ufuk Başlangıcı (UTC ISO)</label>
+              <input
+                id="opt-horizon-start"
+                type="text"
+                value={horizonStart}
+                onChange={(e) => setHorizonStart(e.target.value)}
+                disabled={submitting}
+                required
+              />
+            </div>
+            <div className="pilot-field">
+              <label htmlFor="opt-horizon-end">Ufuk Bitişi (UTC ISO)</label>
+              <input
+                id="opt-horizon-end"
+                type="text"
+                value={horizonEnd}
+                onChange={(e) => setHorizonEnd(e.target.value)}
+                disabled={submitting}
+                required
+              />
+            </div>
+            <div className="pilot-field">
+              <label htmlFor="opt-max-time">Maks. Süre (sn)</label>
+              <input
+                id="opt-max-time"
+                type="number"
+                min={1}
+                max={300}
+                value={maxTimeSeconds}
+                onChange={(e) => setMaxTimeSeconds(Number(e.target.value))}
+                disabled={submitting}
+              />
+            </div>
+          </div>
+
+          <label className="pilot-checkbox">
+            <input
+              type="checkbox"
+              checked={includeDowntime}
+              onChange={(e) => setIncludeDowntime(e.target.checked)}
+              disabled={submitting}
+            />
+            Duruş ve Bakım Pencerelerini Dahil Et
+          </label>
+
+          <button type="submit" className="btn-primary" disabled={submitting}>
+            {submitting ? "Kuyruğa Alınıyor..." : "Optimizasyonu Başlat"}
+          </button>
+        </form>
+      )}
+
+      {errorMsg && (
+        <div role="alert" className="import-error-alert">
+          <p>{errorMsg}</p>
+          {issues.length > 0 && (
+            <ul>
+              {issues.map((item, idx) => (
+                <li key={idx}>
+                  <strong>{String(item.code ?? "HATA")}:</strong>{" "}
+                  {String(item.message ?? JSON.stringify(item))}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {statusMsg && (
+        <div role="status" className="pilot-status-note">
+          {statusMsg}
+        </div>
+      )}
+
+      <div className="pilot-runs-header">
+        <h4>Son Optimizasyon Çalıştırmaları</h4>
+        <button type="button" className="btn-secondary" onClick={() => void onRunsChanged()}>
+          Listeyi Yenile
+        </button>
+      </div>
+
+      {runs.length === 0 ? (
+        <p className="muted">Bu tesis için henüz optimizasyon çalıştırması bulunmuyor.</p>
+      ) : (
+        <div className="table-scroll">
+          <table className="pilot-table">
+            <thead>
+              <tr>
+                <th>İş ID</th>
+                <th>Durum</th>
+                <th>Plan Adı</th>
+                <th>Çözücü</th>
+                <th>Amaç</th>
+                <th>Süre (sn)</th>
+                <th>Oluşturuldu ({siteTimezone})</th>
+                <th>Taslak Plan ID</th>
+                <th>İşlem</th>
+              </tr>
+            </thead>
+            <tbody>
+              {runs.map((run) => {
+                const canCancel =
+                  canCreate && (run.status === "queued" || run.status === "running");
+                const reportCode =
+                  run.infeasibility_report &&
+                  typeof run.infeasibility_report.code === "string"
+                    ? run.infeasibility_report.code
+                    : null;
+
+                return (
+                  <tr key={run.id}>
+                    <td>{run.id}</td>
+                    <td>
+                      <span className={`status-badge status-badge-${run.status}`}>
+                        {run.status}
+                      </span>
+                      {reportCode && <span className="muted"> ({reportCode})</span>}
+                    </td>
+                    <td>{String(run.parameters.plan_name ?? "—")}</td>
+                    <td>{run.solver_name}</td>
+                    <td>{run.objective_value ?? "—"}</td>
+                    <td>{run.runtime_seconds ?? "—"}</td>
+                    <td>{formatSiteDateTime(run.created_at, siteTimezone)}</td>
+                    <td>{run.plan_id ?? "—"}</td>
+                    <td>
+                      {canCancel ? (
+                        <button
+                          type="button"
+                          className="btn-warn"
+                          disabled={busyRunId === run.id}
+                          onClick={() => void handleCancel(run.id)}
+                        >
+                          İptal Et
+                        </button>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
