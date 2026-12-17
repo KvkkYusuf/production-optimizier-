@@ -2085,3 +2085,517 @@ export async function fetchAuditLogs(
   );
   return parsePilotJsonOrThrow<AuditLogDto[]>(response);
 }
+
+// --- Phases 2 & 3: Master Data, Shifts, Routing & Orders Overview ---
+
+export interface ProductFamilyDto {
+  id: string;
+  company_id: string;
+  name: string;
+  description: string | null;
+}
+
+export interface ProductDto {
+  id: string;
+  company_id: string;
+  family_id: string | null;
+  code: string;
+  name: string;
+  base_uom: string;
+  width_mm: string | null;
+  length_mm: string | null;
+  pattern_code: string | null;
+  color_code: string | null;
+  is_active: boolean;
+}
+
+export interface OperationDto {
+  id: string;
+  company_id: string;
+  code: string;
+  name: string;
+  description: string | null;
+}
+
+export interface MachineCapabilityDto {
+  id: string;
+  machine_id: string;
+  machine_code: string;
+  machine_name: string;
+  product_id: string | null;
+  product_code: string | null;
+  product_name: string | null;
+  operation_id: string | null;
+  operation_code: string | null;
+  operation_name: string | null;
+  rate_per_hour: string;
+  rate_uom: string;
+  setup_time_minutes: number;
+  efficiency_factor: string;
+  valid_from: string | null;
+  valid_to: string | null;
+}
+
+export interface ShiftDto {
+  id: string;
+  site_id: string;
+  name: string;
+  start_time: string;
+  end_time: string;
+  crosses_midnight: boolean;
+}
+
+export interface MachineShiftDto {
+  machine_id: string;
+  machine_code: string;
+  shift_id: string;
+  shift_name: string;
+  weekday: number;
+  start_time: string;
+  end_time: string;
+  crosses_midnight: boolean;
+}
+
+export interface HolidayDto {
+  site_id: string;
+  day: string;
+}
+
+export interface ProductOperationDto {
+  id: string;
+  product_id: string;
+  operation_id: string;
+  operation_code: string;
+  operation_name: string;
+  sequence_no: number;
+  machine_group_code: string | null;
+  standard_rate_per_hour: string | null;
+  rate_uom: string | null;
+  fixed_setup_minutes: number;
+  min_wait_minutes: number;
+}
+
+export interface OrderLineOverviewDto {
+  id: string;
+  line_no: number;
+  product_id: string;
+  product_code: string;
+  product_name: string;
+  base_uom: string;
+  quantity: string;
+  completed_quantity: string;
+  remaining_quantity: string;
+  special_instructions: string | null;
+  routing_steps: Array<{
+    sequence_no: number;
+    operation_code: string;
+    operation_name: string;
+    machine_group_code: string | null;
+    fixed_setup_minutes: number;
+    min_wait_minutes: number;
+    compatible_machine_codes: string[];
+  }>;
+  compatible_machines: string[];
+  bom_materials: Array<{
+    material_code: string;
+    material_name: string;
+    base_uom: string;
+    quantity_per_base_unit: string;
+    scrap_factor: string;
+  }>;
+  compatibility_warnings: string[];
+}
+
+export interface OrderOverviewDto {
+  id: string;
+  site_id: string;
+  order_no: string;
+  customer_name: string;
+  order_date: string;
+  requested_due_at: string;
+  priority: number;
+  status: string;
+  row_version: number;
+  lines: OrderLineOverviewDto[];
+  change_history: Array<{
+    id: number;
+    action: string;
+    user_id: string | null;
+    old_values: Record<string, unknown> | null;
+    new_values: Record<string, unknown> | null;
+    created_at: string;
+  }>;
+}
+
+export async function fetchProductFamilies(baseUrl = ""): Promise<ProductFamilyDto[]> {
+  const response = await fetch(`${baseUrl}/api/v1/master-data/product-families`, {
+    method: "GET",
+    credentials: "include",
+    headers: { Accept: "application/json" },
+  });
+  return parsePilotJsonOrThrow<ProductFamilyDto[]>(response);
+}
+
+export async function createProductFamily(
+  payload: { name: string; description?: string | null },
+  csrfToken: string,
+  baseUrl = "",
+): Promise<ProductFamilyDto> {
+  const response = await fetch(`${baseUrl}/api/v1/master-data/product-families`, {
+    method: "POST",
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+      "X-CSRF-Token": csrfToken,
+      Accept: "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  return parsePilotJsonOrThrow<ProductFamilyDto>(response);
+}
+
+export async function fetchProducts(baseUrl = ""): Promise<ProductDto[]> {
+  const response = await fetch(`${baseUrl}/api/v1/master-data/products`, {
+    method: "GET",
+    credentials: "include",
+    headers: { Accept: "application/json" },
+  });
+  return parsePilotJsonOrThrow<ProductDto[]>(response);
+}
+
+export async function createProduct(
+  payload: {
+    code: string;
+    name: string;
+    base_uom: string;
+    family_id?: string | null;
+    pattern_code?: string | null;
+    color_code?: string | null;
+  },
+  csrfToken: string,
+  baseUrl = "",
+): Promise<ProductDto> {
+  const response = await fetch(`${baseUrl}/api/v1/master-data/products`, {
+    method: "POST",
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+      "X-CSRF-Token": csrfToken,
+      Accept: "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  return parsePilotJsonOrThrow<ProductDto>(response);
+}
+
+export async function fetchOperations(baseUrl = ""): Promise<OperationDto[]> {
+  const response = await fetch(`${baseUrl}/api/v1/master-data/operations`, {
+    method: "GET",
+    credentials: "include",
+    headers: { Accept: "application/json" },
+  });
+  return parsePilotJsonOrThrow<OperationDto[]>(response);
+}
+
+export async function createOperation(
+  payload: { code: string; name: string; description?: string | null },
+  csrfToken: string,
+  baseUrl = "",
+): Promise<OperationDto> {
+  const response = await fetch(`${baseUrl}/api/v1/master-data/operations`, {
+    method: "POST",
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+      "X-CSRF-Token": csrfToken,
+      Accept: "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  return parsePilotJsonOrThrow<OperationDto>(response);
+}
+
+export async function createMachine(
+  payload: {
+    site_id: string;
+    code: string;
+    name: string;
+    machine_type: string;
+    capacity_per_hour?: number | null;
+    capacity_uom?: string | null;
+  },
+  csrfToken: string,
+  baseUrl = "",
+): Promise<SiteMachineDto> {
+  const response = await fetch(`${baseUrl}/api/v1/machines`, {
+    method: "POST",
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+      "X-CSRF-Token": csrfToken,
+      Accept: "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  return parsePilotJsonOrThrow<SiteMachineDto>(response);
+}
+
+export async function fetchSiteCapabilities(
+  siteId: string,
+  baseUrl = "",
+): Promise<MachineCapabilityDto[]> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/master-data/sites/${encodeURIComponent(siteId)}/capabilities`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    },
+  );
+  return parsePilotJsonOrThrow<MachineCapabilityDto[]>(response);
+}
+
+export async function createSiteCapability(
+  siteId: string,
+  payload: {
+    machine_id: string;
+    product_id?: string | null;
+    operation_id?: string | null;
+    rate_per_hour: number;
+    rate_uom: string;
+    setup_time_minutes?: number;
+  },
+  csrfToken: string,
+  baseUrl = "",
+): Promise<MachineCapabilityDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/master-data/sites/${encodeURIComponent(siteId)}/capabilities`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": csrfToken,
+        Accept: "application/json",
+      },
+      body: JSON.stringify(payload),
+    },
+  );
+  return parsePilotJsonOrThrow<MachineCapabilityDto>(response);
+}
+
+export async function fetchSiteShifts(siteId: string, baseUrl = ""): Promise<ShiftDto[]> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/master-data/sites/${encodeURIComponent(siteId)}/shifts`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    },
+  );
+  return parsePilotJsonOrThrow<ShiftDto[]>(response);
+}
+
+export async function createSiteShift(
+  siteId: string,
+  payload: { name: string; start_time: string; end_time: string; crosses_midnight: boolean },
+  csrfToken: string,
+  baseUrl = "",
+): Promise<ShiftDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/master-data/sites/${encodeURIComponent(siteId)}/shifts`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": csrfToken,
+        Accept: "application/json",
+      },
+      body: JSON.stringify(payload),
+    },
+  );
+  return parsePilotJsonOrThrow<ShiftDto>(response);
+}
+
+export async function fetchSiteMachineShifts(
+  siteId: string,
+  baseUrl = "",
+): Promise<MachineShiftDto[]> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/master-data/sites/${encodeURIComponent(siteId)}/machine-shifts`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    },
+  );
+  return parsePilotJsonOrThrow<MachineShiftDto[]>(response);
+}
+
+export async function assignMachineShift(
+  siteId: string,
+  payload: { machine_id: string; shift_id: string; weekday: number },
+  csrfToken: string,
+  baseUrl = "",
+): Promise<MachineShiftDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/master-data/sites/${encodeURIComponent(siteId)}/machine-shifts`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": csrfToken,
+        Accept: "application/json",
+      },
+      body: JSON.stringify(payload),
+    },
+  );
+  return parsePilotJsonOrThrow<MachineShiftDto>(response);
+}
+
+export async function fetchSiteHolidays(siteId: string, baseUrl = ""): Promise<HolidayDto[]> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/master-data/sites/${encodeURIComponent(siteId)}/holidays`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    },
+  );
+  return parsePilotJsonOrThrow<HolidayDto[]>(response);
+}
+
+export async function createSiteHoliday(
+  siteId: string,
+  day: string,
+  csrfToken: string,
+  baseUrl = "",
+): Promise<HolidayDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/master-data/sites/${encodeURIComponent(siteId)}/holidays`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": csrfToken,
+        Accept: "application/json",
+      },
+      body: JSON.stringify({ day }),
+    },
+  );
+  return parsePilotJsonOrThrow<HolidayDto>(response);
+}
+
+export async function fetchProductOperations(
+  productId: string,
+  baseUrl = "",
+): Promise<ProductOperationDto[]> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/master-data/products/${encodeURIComponent(productId)}/operations`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    },
+  );
+  return parsePilotJsonOrThrow<ProductOperationDto[]>(response);
+}
+
+export async function createProductOperation(
+  productId: string,
+  payload: {
+    operation_id: string;
+    sequence_no: number;
+    machine_group_code?: string | null;
+    fixed_setup_minutes?: number;
+    min_wait_minutes?: number;
+  },
+  csrfToken: string,
+  baseUrl = "",
+): Promise<ProductOperationDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/master-data/products/${encodeURIComponent(productId)}/operations`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": csrfToken,
+        Accept: "application/json",
+      },
+      body: JSON.stringify(payload),
+    },
+  );
+  return parsePilotJsonOrThrow<ProductOperationDto>(response);
+}
+
+export async function createOrder(
+  payload: {
+    site_id: string;
+    order_no: string;
+    customer_name: string;
+    order_date: string;
+    requested_due_at: string;
+    priority: number;
+  },
+  csrfToken: string,
+  baseUrl = "",
+): Promise<OrderDto> {
+  const response = await fetch(`${baseUrl}/api/v1/orders`, {
+    method: "POST",
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+      "X-CSRF-Token": csrfToken,
+      Accept: "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  return parsePilotJsonOrThrow<OrderDto>(response);
+}
+
+export async function createOrderLine(
+  orderId: string,
+  payload: {
+    line_no: number;
+    product_id: string;
+    quantity: number;
+    completed_quantity?: number;
+    special_instructions?: string | null;
+  },
+  csrfToken: string,
+  baseUrl = "",
+): Promise<void> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/master-data/orders/${encodeURIComponent(orderId)}/lines`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": csrfToken,
+        Accept: "application/json",
+      },
+      body: JSON.stringify(payload),
+    },
+  );
+  await parsePilotJsonOrThrow<unknown>(response);
+}
+
+export async function fetchSiteOrdersOverview(
+  siteId: string,
+  baseUrl = "",
+): Promise<OrderOverviewDto[]> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/master-data/sites/${encodeURIComponent(siteId)}/orders-overview`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    },
+  );
+  return parsePilotJsonOrThrow<OrderOverviewDto[]>(response);
+}

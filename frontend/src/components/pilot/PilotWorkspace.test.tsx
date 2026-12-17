@@ -2334,4 +2334,172 @@ describe("PilotWorkspace", () => {
     });
     expect(requestedOpsUrls).toHaveLength(0);
   });
+
+  it("renders Ana Veri & Siparişler tab, creates product family, shows compatible machines & history, and hides write forms for viewer", async () => {
+    const families = [{ id: "fam-1", company_id: "comp-a", name: "Klasik", description: null }];
+    const products = [
+      {
+        id: "prod-1",
+        company_id: "comp-a",
+        family_id: "fam-1",
+        code: "H-KLASIK",
+        name: "Klasik Bej",
+        base_uom: "m2",
+        width_mm: null,
+        length_mm: null,
+        pattern_code: null,
+        color_code: null,
+        is_active: true,
+      },
+    ];
+    const ordersOverview = [
+      {
+        id: "ord-1",
+        site_id: SITE_A1.id,
+        order_no: "ORD-101",
+        customer_name: "Musteri A",
+        order_date: "2026-12-17",
+        requested_due_at: "2026-12-24T17:00:00Z",
+        priority: 2,
+        status: "open",
+        row_version: 1,
+        lines: [
+          {
+            id: "line-1",
+            line_no: 1,
+            product_id: "prod-1",
+            product_code: "H-KLASIK",
+            product_name: "Klasik Bej",
+            base_uom: "m2",
+            quantity: "100.0000",
+            completed_quantity: "25.0000",
+            remaining_quantity: "75.0000",
+            special_instructions: null,
+            routing_steps: [],
+            compatible_machines: ["L01", "L02"],
+            bom_materials: [
+              {
+                material_code: "YARN-01",
+                material_name: "Akrilik Iplik",
+                base_uom: "kg",
+                quantity_per_base_unit: "1.200000",
+                scrap_factor: "0.02000",
+              },
+            ],
+            compatibility_warnings: [],
+          },
+        ],
+        change_history: [
+          {
+            id: 5,
+            action: "add_line",
+            user_id: "u-planner",
+            old_values: null,
+            new_values: { line_no: 1 },
+            created_at: "2026-12-17T08:00:00Z",
+          },
+        ],
+      },
+    ];
+
+    let canWrite = true;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/api/v1/me")) {
+        return makeJsonResponse({
+          user: {
+            user_id: canWrite ? "u-planner" : "u-viewer",
+            company_id: "comp-a",
+            email: canWrite ? "planner@a.example" : "viewer@a.example",
+            full_name: canWrite ? "Ahmet Planlamacı" : "Veli İzleyici",
+            role: canWrite ? "planner" : "viewer",
+            site_ids: [SITE_A1.id],
+            permissions: canWrite
+              ? ["sites:read", "plans:read", "machines:read", "machines:write", "orders:read", "orders:write"]
+              : ["sites:read", "plans:read", "machines:read", "orders:read"],
+          },
+          csrf_token: "csrf-md-tok",
+        });
+      }
+      if (url.endsWith("/api/v1/sites")) {
+        return makeJsonResponse([SITE_A1]);
+      }
+      if (url.includes("/api/v1/plans") || url.includes("/api/v1/optimization-runs")) {
+        return makeJsonResponse([]);
+      }
+      if (url.endsWith("/api/v1/master-data/product-families") && method === "GET") {
+        return makeJsonResponse(families);
+      }
+      if (url.endsWith("/api/v1/master-data/product-families") && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { name: string };
+        const created = { id: "fam-2", company_id: "comp-a", name: body.name, description: null };
+        families.push(created);
+        return makeJsonResponse(created, 201);
+      }
+      if (url.endsWith("/api/v1/master-data/products")) {
+        return makeJsonResponse(products);
+      }
+      if (url.endsWith("/api/v1/master-data/operations")) {
+        return makeJsonResponse([]);
+      }
+      if (url.includes("/api/v1/machines")) {
+        return makeJsonResponse([]);
+      }
+      if (
+        url.includes("/capabilities") ||
+        url.includes("/shifts") ||
+        url.includes("/machine-shifts") ||
+        url.includes("/holidays") ||
+        url.includes("/operations")
+      ) {
+        return makeJsonResponse([]);
+      }
+      if (url.includes("/orders-overview")) {
+        return makeJsonResponse(ordersOverview);
+      }
+      return makeJsonResponse({ detail: "Unexpected" }, 500);
+    });
+
+    const { unmount } = render(<PilotWorkspace />);
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "Ana Veri & Siparişler" })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("tab", { name: "Ana Veri & Siparişler" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Klasik Bej")).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText("Ürün Ailesi Adı"), {
+      target: { value: "Yün Koleksiyon" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Aile Ekle" }));
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Yün Koleksiyon").length).toBeGreaterThanOrEqual(1);
+    });
+
+    fireEvent.click(screen.getByRole("tab", { name: /Siparişler & Kalemler/ }));
+    await waitFor(() => {
+      expect(screen.getByText(/ORD-101 — Musteri A/)).toBeInTheDocument();
+      expect(screen.getByText(/L01, L02/)).toBeInTheDocument();
+      expect(screen.getByText(/YARN-01/)).toBeInTheDocument();
+      expect(screen.getByText(/add_line/)).toBeInTheDocument();
+    });
+
+    // Viewer sees read-only notice and no write buttons
+    unmount();
+    canWrite = false;
+    render(<PilotWorkspace />);
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "Ana Veri & Siparişler" })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("tab", { name: "Ana Veri & Siparişler" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Salt okunur mod/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: "Aile Ekle" })).not.toBeInTheDocument();
+  });
 });

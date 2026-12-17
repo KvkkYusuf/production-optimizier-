@@ -16,6 +16,7 @@ import { PilotExecutionPanel } from "./PilotExecutionPanel";
 import { PilotIntegrationsPanel } from "./PilotIntegrationsPanel";
 import { PilotInventoryPanel } from "./PilotInventoryPanel";
 import { PilotLoginForm } from "./PilotLoginForm";
+import { PilotMasterDataPanel } from "./PilotMasterDataPanel";
 import { PilotMlPanel } from "./PilotMlPanel";
 import { PilotOpsPanel } from "./PilotOpsPanel";
 import { PilotOptimizationPanel } from "./PilotOptimizationPanel";
@@ -24,6 +25,7 @@ import { PilotReschedulePanel } from "./PilotReschedulePanel";
 
 type PilotTab =
   | "plans"
+  | "master_data"
   | "optimize"
   | "reschedule"
   | "execution"
@@ -222,6 +224,15 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
             <button
               type="button"
               role="tab"
+              aria-selected={activeTab === "master_data"}
+              className={`btn-tab ${activeTab === "master_data" ? "tab-active" : ""}`}
+              onClick={() => setActiveTab("master_data")}
+            >
+              Ana Veri & Siparişler
+            </button>
+            <button
+              type="button"
+              role="tab"
               aria-selected={activeTab === "optimize"}
               className={`btn-tab ${activeTab === "optimize" ? "tab-active" : ""}`}
               onClick={() => setActiveTab("optimize")}
@@ -303,6 +314,16 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
               baseUrl={baseUrl}
               selectedPlanIdOverride={focusedPlanId}
               onClearPlanSelectionOverride={() => setFocusedPlanId(null)}
+            />
+          )}
+
+          {activeTab === "master_data" && (
+            <PilotMasterDataPanel
+              siteId={selectedSite.id}
+              siteTimezone={selectedSite.timezone}
+              permissions={session.user.permissions}
+              csrfToken={session.csrfToken}
+              baseUrl={baseUrl}
             />
           )}
 
