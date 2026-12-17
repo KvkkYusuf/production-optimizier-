@@ -230,6 +230,16 @@ def _inspect_xlsx_zip(content: bytes) -> None:
         raise ImportFileSecurityError("INVALID_SIGNATURE", "Invalid XLSX ZIP archive.") from exc
 
 
+def inspect_xlsx_archive(content: bytes) -> None:
+    """Validate raw XLSX upload size, ZIP signature, macro absence, and archive limits."""
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise ImportFileSecurityError(
+            "FILE_TOO_LARGE",
+            f"Workbook exceeds maximum allowed size of {MAX_UPLOAD_BYTES} bytes.",
+        )
+    _inspect_xlsx_zip(content)
+
+
 def _stringify_xlsx_cell(val: object, *, max_cell_length: int) -> str:
     if val is None:
         return ""

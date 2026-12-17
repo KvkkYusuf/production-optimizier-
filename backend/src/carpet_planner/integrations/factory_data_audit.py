@@ -135,11 +135,15 @@ def audit_factory_data_dir(
             if flags and (not require_verified or all(flags))
         ]
         c1_pass = len(verified_products) > 0
-        c1_detail = (
-            f"{len(verified_products)} ürünün rotası doğrulandı."
-            if c1_pass
-            else "En az bir ürünün tüm rota adımları verified=true olmalıdır."
-        )
+        if not c1_pass:
+            c1_detail = "En az bir ürünün tüm rota adımları verified=true olmalıdır."
+        elif require_verified or unverified_counts["product-routing.csv"] == 0:
+            c1_detail = f"{len(verified_products)} ürünün rotası doğrulandı."
+        else:
+            c1_detail = (
+                f"{len(verified_products)} ürünün rotası şema olarak tutarlı "
+                "ancak verified=false kayıtlar var (--allow-unverified)."
+            )
 
     # Criterion 2: Pilot machine capacities, compatibility, shifts, and non-synthetic data_owner
     if dataset is None or not dataset.machine_capabilities:
@@ -161,6 +165,11 @@ def audit_factory_data_dir(
             c2_detail = f"{missing_owners} satırda geçerli fabrika veri sahibi (data_owner) eksik."
         elif require_verified and unverified_caps > 0:
             c2_detail = f"{unverified_caps} makine yetkinliği satırı verified=false."
+        elif unverified_caps > 0:
+            c2_detail = (
+                f"{len(cap_machines)} makine şema olarak tutarlı ancak "
+                f"{unverified_caps} yetkinlik satırı verified=false (--allow-unverified)."
+            )
         else:
             c2_detail = f"{len(cap_machines)} makine ve {len(dataset.machine_capabilities)} yetkinlik doğrulandı."
 
@@ -204,6 +213,13 @@ def audit_factory_data_dir(
         c4_detail = (
             f"Henüz fabrika onayı olmayan kayıtlar var (verified=false toplam={total_unverified}, "
             f"geçersiz data_owner={missing_owners}, is_demo_data={dataset.is_demo_data})."
+        )
+    elif total_unverified > 0 or dataset.is_demo_data or missing_owners > 0:
+        c4_pass = True
+        c4_detail = (
+            f"Şema ve referans doğrulaması hatasız ancak fabrika onayı eksik "
+            f"(verified=false={total_unverified}, geçersiz data_owner={missing_owners}, "
+            f"is_demo_data={dataset.is_demo_data}; --allow-unverified)."
         )
     else:
         c4_pass = True

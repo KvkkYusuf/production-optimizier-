@@ -152,3 +152,17 @@ def test_templates_match_data_dictionary_and_required_headers() -> None:
         assert len(rows) == 1, f"Template {fname} must contain only header row"
         assert rows[0] == list(_REQUIRED_HEADERS[fname])
         assert rows[0] == dict_columns[fname]
+
+
+def test_allow_unverified_never_claims_factory_approval() -> None:
+    report = audit_factory_data_dir(DEMO_DIR, require_verified=False)
+    assert report.passed is False
+    crit_by_code = {c.code: c for c in report.criteria}
+    assert crit_by_code["VERIFIED_PRODUCT_ROUTE"].passed is True
+    assert "verified=false" in crit_by_code["VERIFIED_PRODUCT_ROUTE"].detail
+    assert crit_by_code["VERIFIED_MACHINE_CAPABILITIES"].passed is False
+    assert crit_by_code["NO_VALIDATION_ERRORS_AND_VERIFIED"].passed is True
+    assert "--allow-unverified" in crit_by_code["NO_VALIDATION_ERRORS_AND_VERIFIED"].detail
+    md = render_markdown_report(report)
+    assert "fabrika onaylı (verified=true)" not in md
+    assert "REDDEDİLDİ / EKSİK" in md
