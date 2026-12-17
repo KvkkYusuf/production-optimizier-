@@ -26,6 +26,7 @@ def test_no_secrets_private_keys_or_plc_write_libraries_in_source() -> None:
         *(REPO_ROOT / "backend" / "alembic").rglob("*.py"),
         REPO_ROOT / "backend" / "alembic.ini",
         REPO_ROOT / "docker-compose.yml",
+        REPO_ROOT / "deploy" / "docker-compose.prod.yml",
         *(REPO_ROOT / "scripts").rglob("*.py"),
     ]
     for path in files_to_scan:

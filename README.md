@@ -36,10 +36,12 @@ Fabrika tarafından doldurulan `.xlsx` dosyasını güvenli biçimde çıkarıp 
   --markdown-out docs/discovery/data-quality-report.md
 ```
 
-### 3. Pilot Ortam Kurulumu (`PostgreSQL 17` + `Redis 7`)
+### 3. Pilot ve Canlı Ortam Kurulumu (`PostgreSQL 17` + `Redis 7`)
 ```powershell
 docker compose up -d
 # Alembic migration ve ilk pilot şirket/tesis/kullanıcı kurulumu:
 .\.venv\Scripts\python.exe scripts/bootstrap_pilot_site.py --company "<Sirket>" --site "<Tesis>" --admin-email admin@example.com
 ```
-Detaylı güvenlik, KVKK, yedekleme/kurtarma ve UAT dokümanları [`docs/compliance/`](docs/compliance/) altındadır.
+- TLS/HSTS reverse proxy, ayrı Dramatiq worker ve üretim konteyner şablonları: [`deploy/README.md`](deploy/README.md) (`deploy/docker-compose.prod.yml`, `deploy/nginx.conf`, `backend/Dockerfile`, `frontend/Dockerfile`)
+- Sürekli entegrasyon kapıları (lint, strict mypy, Alembic round-trip, PostgreSQL 17 testleri, demo provası, konteyner derleme): [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
+- Güvenlik, KVKK, yedekleme/kurtarma ve UAT dokümanları [`docs/compliance/`](docs/compliance/) altındadır.
