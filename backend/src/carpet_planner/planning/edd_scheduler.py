@@ -17,10 +17,11 @@ from carpet_planner.planning.schedule import (
     ScheduleConfig,
     ScheduledOperation,
     SchedulePlan,
+    build_duration_override_lookup,
     build_machine_calendars,
     build_schedule_plan,
-    compute_processing_minutes,
     compute_setup_minutes,
+    resolve_processing_minutes,
 )
 
 
@@ -45,6 +46,7 @@ class _CandidateAssignment:
 def schedule_edd(dataset: PlanningDataset, config: ScheduleConfig) -> SchedulePlan:
     """Build a conflict-free baseline schedule using stage-by-stage ready-aware EDD."""
     plan_start = config.plan_start_utc.astimezone(UTC)
+    override_lookup = build_duration_override_lookup(dataset)
     product_by_code: dict[str, Product] = {p.product_code: p for p in dataset.products}
 
     routings_by_product: dict[str, list[ProductRoutingStep]] = defaultdict(list)
@@ -158,8 +160,13 @@ def schedule_edd(dataset: PlanningDataset, config: ScheduleConfig) -> SchedulePl
                     capability_setup_minutes=cap_cand.setup_minutes,
                     transition_lookup=transition_lookup,
                 )
-                proc_min = compute_processing_minutes(
-                    chosen.order.quantity, cap_cand.rate_per_hour
+                proc_min = resolve_processing_minutes(
+                    chosen.order.order_no,
+                    chosen.step.sequence_no,
+                    cap_cand.machine_code,
+                    chosen.order.quantity,
+                    cap_cand.rate_per_hour,
+                    override_lookup,
                 )
                 earliest = max(machine_free_min[cap_cand.machine_code], chosen.ready_minute)
                 setup_start = cal.next_working_minute(earliest)

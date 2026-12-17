@@ -158,7 +158,8 @@ export type OperationChangeStatus =
   | "in_progress_paused"
   | "unchanged"
   | "shifted"
-  | "reassigned";
+  | "reassigned"
+  | "added";
 
 export interface OperationChangeDto {
   order_no: string;

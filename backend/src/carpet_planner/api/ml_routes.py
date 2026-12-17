@@ -16,17 +16,26 @@ from carpet_planner.api.ml_schemas import (
     DurationPredictionResponse,
     ErrorMetricsResponse,
     MlCapabilityOptionResponse,
+    MlModelTrainRequest,
+    MlModelVersionResponse,
     MlOptionMachineResponse,
     MlOptionOperationResponse,
     MlOptionProductResponse,
     SiteMlPredictionOptionsResponse,
 )
 from carpet_planner.auth.rbac import AuthorizationError
+from carpet_planner.ml.duration_estimator import DriftSummary, ErrorMetrics
 from carpet_planner.ml.service import (
+    MlConflictError,
+    MlModelVersionSummary,
     MlValidationError,
+    archive_ml_model_version,
     evaluate_site_duration_model,
+    list_site_ml_models,
     list_site_ml_prediction_options,
     predict_site_operation_duration,
+    promote_ml_model_version,
+    train_and_register_duration_model,
 )
 from carpet_planner.tenancy.service import NotFoundError
 
@@ -38,11 +47,65 @@ def _handle_domain_error(exc: Exception) -> NoReturn:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden") from exc
     if isinstance(exc, NotFoundError):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    if isinstance(exc, MlConflictError):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     if isinstance(exc, MlValidationError):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
         ) from exc
     raise exc
+
+
+def _to_error_metrics_response(m: ErrorMetrics | None) -> ErrorMetricsResponse | None:
+    if m is None:
+        return None
+    return ErrorMetricsResponse(
+        sample_count=m.sample_count,
+        mae_minutes=m.mae_minutes,
+        rmse_minutes=m.rmse_minutes,
+        bias_minutes=m.bias_minutes,
+    )
+
+
+def _to_drift_response(d: DriftSummary) -> DriftSummaryResponse:
+    return DriftSummaryResponse(
+        status=d.status,
+        recent_sample_count=d.recent_sample_count,
+        validation_mae_minutes=d.validation_mae_minutes,
+        recent_mae_minutes=d.recent_mae_minutes,
+        mae_ratio=d.mae_ratio,
+        mean_bias_minutes=d.mean_bias_minutes,
+        evaluation_window=d.evaluation_window,
+    )
+
+
+def _to_model_version_response(m: MlModelVersionSummary) -> MlModelVersionResponse:
+    return MlModelVersionResponse(
+        id=m.id,
+        site_id=m.site_id,
+        model_type=m.model_type,
+        algorithm=m.algorithm,
+        version_no=m.version_no,
+        version_tag=m.version_tag,
+        status=m.status,
+        model_beats_baseline=m.model_beats_baseline,
+        feature_names=list(m.feature_names),
+        train_count=m.train_count,
+        validation_count=m.validation_count,
+        test_count=m.test_count,
+        baseline_test_metrics=_to_error_metrics_response(m.baseline_test_metrics),
+        ml_test_metrics=_to_error_metrics_response(m.ml_test_metrics),
+        mae_improvement_ratio=m.mae_improvement_ratio,
+        uncertainty_half_width_minutes=m.uncertainty_half_width_minutes,
+        validation_mae_minutes=m.validation_mae_minutes,
+        drift=_to_drift_response(m.drift),
+        trained_by=m.trained_by,
+        trained_by_name=m.trained_by_name,
+        trained_at=m.trained_at,
+        promoted_by=m.promoted_by,
+        promoted_by_name=m.promoted_by_name,
+        promoted_at=m.promoted_at,
+    )
 
 
 @router.get(
@@ -57,7 +120,7 @@ def get_site_duration_readiness(
 ) -> DurationModelEvaluationResponse:
     """Assess historical actuals readiness and evaluate ML vs. standard capability rates."""
     try:
-        ev = evaluate_site_duration_model(
+        res = evaluate_site_duration_model(
             db,
             principal=principal,
             site_id=site_id,
@@ -66,6 +129,7 @@ def get_site_duration_readiness(
     except (AuthorizationError, NotFoundError, MlValidationError) as exc:
         _handle_domain_error(exc)
 
+    ev = res.evaluation
     return DurationModelEvaluationResponse(
         model_version=ev.model_version,
         ready=ev.ready,
@@ -78,6 +142,8 @@ def get_site_duration_readiness(
             missing_timestamp_count=ev.readiness.missing_timestamp_count,
             invalid_duration_count=ev.readiness.invalid_duration_count,
             missing_rate_count=ev.readiness.missing_rate_count,
+            missing_pattern_count=ev.readiness.missing_pattern_count,
+            missing_width_count=ev.readiness.missing_width_count,
             distinct_machines=ev.readiness.distinct_machines,
             distinct_products=ev.readiness.distinct_products,
             span_days=ev.readiness.span_days,
@@ -86,37 +152,104 @@ def get_site_duration_readiness(
         train_count=ev.train_count,
         validation_count=ev.validation_count,
         test_count=ev.test_count,
-        baseline_test_metrics=(
-            ErrorMetricsResponse(
-                sample_count=ev.baseline_test_metrics.sample_count,
-                mae_minutes=ev.baseline_test_metrics.mae_minutes,
-                rmse_minutes=ev.baseline_test_metrics.rmse_minutes,
-                bias_minutes=ev.baseline_test_metrics.bias_minutes,
-            )
-            if ev.baseline_test_metrics is not None
-            else None
-        ),
-        ml_test_metrics=(
-            ErrorMetricsResponse(
-                sample_count=ev.ml_test_metrics.sample_count,
-                mae_minutes=ev.ml_test_metrics.mae_minutes,
-                rmse_minutes=ev.ml_test_metrics.rmse_minutes,
-                bias_minutes=ev.ml_test_metrics.bias_minutes,
-            )
-            if ev.ml_test_metrics is not None
-            else None
-        ),
+        baseline_test_metrics=_to_error_metrics_response(ev.baseline_test_metrics),
+        ml_test_metrics=_to_error_metrics_response(ev.ml_test_metrics),
         mae_improvement_ratio=ev.mae_improvement_ratio,
         uncertainty_half_width_minutes=ev.uncertainty_half_width_minutes,
-        drift=DriftSummaryResponse(
-            status=ev.drift.status,
-            recent_sample_count=ev.drift.recent_sample_count,
-            validation_mae_minutes=ev.drift.validation_mae_minutes,
-            recent_mae_minutes=ev.drift.recent_mae_minutes,
-            mae_ratio=ev.drift.mae_ratio,
-            mean_bias_minutes=ev.drift.mean_bias_minutes,
-        ),
+        drift=_to_drift_response(ev.drift),
+        feature_names=list(ev.feature_names),
+        active_model_id=res.active_model_id,
+        active_model_version=res.active_model_version,
     )
+
+
+@router.get(
+    "/sites/{site_id}/models",
+    response_model=list[MlModelVersionResponse],
+)
+def get_site_ml_models(
+    site_id: uuid.UUID,
+    principal: CurrentPrincipal,
+    db: DbSession,
+) -> list[MlModelVersionResponse]:
+    """List persisted ML duration model versions for an authorized site."""
+    try:
+        models = list_site_ml_models(db, principal=principal, site_id=site_id)
+    except (AuthorizationError, NotFoundError, MlValidationError, MlConflictError) as exc:
+        _handle_domain_error(exc)
+    return [_to_model_version_response(m) for m in models]
+
+
+@router.post(
+    "/sites/{site_id}/models/train",
+    response_model=MlModelVersionResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def post_train_site_ml_model(
+    site_id: uuid.UUID,
+    principal: CsrfProtectedPrincipal,
+    db: DbSession,
+    payload: MlModelTrainRequest | None = None,
+) -> MlModelVersionResponse:
+    """Train and register a versioned ML duration model if data readiness passes."""
+    req = payload if payload is not None else MlModelTrainRequest()
+    try:
+        summary = train_and_register_duration_model(
+            db,
+            principal=principal,
+            site_id=site_id,
+            min_samples=req.min_samples,
+            min_improvement_ratio=req.min_improvement_ratio,
+        )
+    except (AuthorizationError, NotFoundError, MlValidationError, MlConflictError) as exc:
+        _handle_domain_error(exc)
+    return _to_model_version_response(summary)
+
+
+@router.post(
+    "/sites/{site_id}/models/{model_id}/promote",
+    response_model=MlModelVersionResponse,
+)
+def post_promote_site_ml_model(
+    site_id: uuid.UUID,
+    model_id: uuid.UUID,
+    principal: CsrfProtectedPrincipal,
+    db: DbSession,
+) -> MlModelVersionResponse:
+    """Promote a validated candidate/archived ML duration model to active for the site."""
+    try:
+        summary = promote_ml_model_version(
+            db,
+            principal=principal,
+            site_id=site_id,
+            model_id=model_id,
+        )
+    except (AuthorizationError, NotFoundError, MlValidationError, MlConflictError) as exc:
+        _handle_domain_error(exc)
+    return _to_model_version_response(summary)
+
+
+@router.post(
+    "/sites/{site_id}/models/{model_id}/archive",
+    response_model=MlModelVersionResponse,
+)
+def post_archive_site_ml_model(
+    site_id: uuid.UUID,
+    model_id: uuid.UUID,
+    principal: CsrfProtectedPrincipal,
+    db: DbSession,
+) -> MlModelVersionResponse:
+    """Archive an active or candidate ML duration model version."""
+    try:
+        summary = archive_ml_model_version(
+            db,
+            principal=principal,
+            site_id=site_id,
+            model_id=model_id,
+        )
+    except (AuthorizationError, NotFoundError, MlValidationError, MlConflictError) as exc:
+        _handle_domain_error(exc)
+    return _to_model_version_response(summary)
 
 
 @router.post(

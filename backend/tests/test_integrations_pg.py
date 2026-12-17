@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import os
 import uuid
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -34,6 +35,18 @@ from carpet_planner.db.models import (
     Site,
     User,
     UserSite,
+)
+from carpet_planner.integrations.ot_gateway import (
+    EdgeTelemetryBuffer,
+    GatewayForwarder,
+    TransientTransportError,
+    normalize_opc_ua_reading,
+    parse_mqtt_telemetry_message,
+)
+from carpet_planner.integrations.telemetry_reconciliation import TelemetryRecordInput
+from carpet_planner.integrations.telemetry_service import (
+    RejectedTelemetryItem,
+    TelemetryBatchResult,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -348,7 +361,7 @@ def test_telemetry_batch_dedup_freshness_and_readonly_reconciliation(
     assert inv_data["mismatch_count"] == 1
     assert inv_data["diffs"][0]["diff_type"] == "quantity_mismatch"
 
-    # Confirm reconciliation remained strictly read-only and audit logs captured ingestion
+    # Confirm reconciliation remained strictly read-only and audit logs captured ingestion + reconcile
     with pg_factory() as session:
         line = session.scalar(select(OrderLine))
         bal = session.scalar(select(InventoryBalance))
@@ -365,6 +378,24 @@ def test_telemetry_batch_dedup_freshness_and_readonly_reconciliation(
                 )
             )
             == 2
+        )
+        assert (
+            session.scalar(
+                select(func.count(AuditLog.id)).where(
+                    AuditLog.company_id == world.comp_a_id,
+                    AuditLog.action == "erp_reconcile_orders",
+                )
+            )
+            == 1
+        )
+        assert (
+            session.scalar(
+                select(func.count(AuditLog.id)).where(
+                    AuditLog.company_id == world.comp_a_id,
+                    AuditLog.action == "erp_reconcile_inventory",
+                )
+            )
+            == 1
         )
 
 
@@ -440,3 +471,190 @@ def test_integrations_rbac_and_cross_tenant_isolation(
         ).status_code
         == 403
     )
+    assert (
+        planner_b_client.get(
+            f"/api/v1/integrations/sites/{world.site_a1_id}/health"
+        ).status_code
+        == 403
+    )
+
+
+def test_store_and_forward_reconnect_out_of_order_and_health_endpoint_pg(
+    pg_factory: sessionmaker[Session],
+    world: IntegWorld,
+    tmp_path: Path,
+) -> None:
+    maint_client, maint_csrf = _login(pg_factory, "maint@a.example")
+    planner_client, _ = _login(pg_factory, "planner@a.example")
+    now = datetime.now(UTC)
+
+    # Normalize an MQTT reading and an OPC UA reading + an unknown machine reading
+    _, mqtt_rec = parse_mqtt_telemetry_message(
+        "ot/v1/A1/L01/speed_reading",
+        json.dumps(
+            {
+                "occurred_at": (now - timedelta(minutes=2)).isoformat(),
+                "quality_code": "good",
+                "gateway_id": "gw-mqtt-pg",
+                "value": "430.5",
+                "unit": "rpm",
+                "sequence_no": 10,
+            }
+        ),
+    )
+    _, opcua_rec = normalize_opc_ua_reading(
+        {
+            "site_code": "A1",
+            "machine_code": "L01",
+            "node_id": "ns=2;s=L01.Energy",
+            "event_type": "energy_kwh",
+            "source_timestamp": (now - timedelta(minutes=25)).isoformat(),
+            "status_code": "Good",
+            "value": "19.4",
+            "unit": "kWh",
+            "gateway_id": "gw-opc-pg",
+            "sequence_no": 9,
+        }
+    )
+    _, bad_machine_rec = parse_mqtt_telemetry_message(
+        "ot/v1/A1/L99/heartbeat",
+        json.dumps(
+            {
+                "occurred_at": (now - timedelta(minutes=1)).isoformat(),
+                "quality_code": "good",
+                "gateway_id": "gw-mqtt-pg",
+            }
+        ),
+    )
+
+    edge_db = tmp_path / "edge_pg.sqlite"
+    online = False
+
+    def http_transport(records: Sequence[TelemetryRecordInput]) -> TelemetryBatchResult:
+        if not online:
+            raise TransientTransportError("Simulated WAN disconnect")
+        resp = maint_client.post(
+            f"/api/v1/integrations/sites/{world.site_a1_id}/telemetry/batch",
+            headers={"X-CSRF-Token": maint_csrf},
+            json={
+                "events": [
+                    {
+                        "machine_code": r.machine_code,
+                        "event_type": r.event_type,
+                        "occurred_at": r.occurred_at.isoformat(),
+                        "source_type": r.source_type,
+                        "quality_code": r.quality_code,
+                        "event_value": str(r.event_value) if r.event_value is not None else None,
+                        "unit": r.unit,
+                        "raw_payload": r.raw_payload,
+                        "gateway_id": r.gateway_id,
+                        "sequence_no": r.sequence_no,
+                    }
+                    for r in records
+                ]
+            },
+        )
+        assert resp.status_code == 201
+        body = resp.json()
+        return TelemetryBatchResult(
+            site_id=uuid.UUID(body["site_id"]),
+            received_count=body["received_count"],
+            accepted_count=body["accepted_count"],
+            duplicate_count=body["duplicate_count"],
+            rejected_count=body["rejected_count"],
+            rejected=tuple(
+                RejectedTelemetryItem(
+                    index=item["index"],
+                    machine_code=item["machine_code"],
+                    reasons=tuple(item["reasons"]),
+                )
+                for item in body["rejected"]
+            ),
+        )
+
+    with EdgeTelemetryBuffer(edge_db) as buf:
+        buf.enqueue(mqtt_rec, now_utc=now)
+        buf.enqueue(opcua_rec, now_utc=now)
+        buf.enqueue(bad_machine_rec, now_utc=now)
+
+        fwd = GatewayForwarder(buf, http_transport, batch_size=10, base_backoff_seconds=5.0)
+        offline_cycle = fwd.flush_once(now_utc=now)
+        assert not offline_cycle.connected
+        assert buf.counts() == (3, 0)
+
+        # Reconnect after backoff and flush all
+        online = True
+        cycles = fwd.flush_all(now_utc=now + timedelta(seconds=6))
+        assert len(cycles) == 1
+        assert cycles[0].accepted == 2
+        assert cycles[0].dead_lettered == 1
+        assert buf.counts() == (0, 1)
+
+    # Replaying identical MQTT event via API must deduplicate (0 new inserts)
+    replay_resp = maint_client.post(
+        f"/api/v1/integrations/sites/{world.site_a1_id}/telemetry/batch",
+        headers={"X-CSRF-Token": maint_csrf},
+        json={
+            "events": [
+                {
+                    "machine_code": mqtt_rec.machine_code,
+                    "event_type": mqtt_rec.event_type,
+                    "occurred_at": mqtt_rec.occurred_at.isoformat(),
+                    "source_type": mqtt_rec.source_type,
+                    "quality_code": mqtt_rec.quality_code,
+                    "event_value": str(mqtt_rec.event_value),
+                    "unit": mqtt_rec.unit,
+                    "gateway_id": mqtt_rec.gateway_id,
+                    "sequence_no": mqtt_rec.sequence_no,
+                }
+            ]
+        },
+    )
+    assert replay_resp.status_code == 201
+    assert replay_resp.json()["duplicate_count"] == 1
+
+    # Out-of-order late event (45 min old) on L01 must NOT overwrite fresher (2 min old) status
+    late_resp = maint_client.post(
+        f"/api/v1/integrations/sites/{world.site_a1_id}/telemetry/batch",
+        headers={"X-CSRF-Token": maint_csrf},
+        json={
+            "events": [
+                {
+                    "machine_code": "L01",
+                    "event_type": "heartbeat",
+                    "occurred_at": (now - timedelta(minutes=45)).isoformat(),
+                    "source_type": "gateway_http",
+                    "quality_code": "bad",
+                    "raw_payload": {"token": "forbidden-secret-key"},
+                },
+                {
+                    "machine_code": "L01",
+                    "event_type": "heartbeat",
+                    "occurred_at": (now - timedelta(minutes=45)).isoformat(),
+                    "source_type": "gateway_http",
+                    "quality_code": "good",
+                    "gateway_id": "gw-late",
+                },
+            ]
+        },
+    )
+    assert late_resp.status_code == 201
+    late_data = late_resp.json()
+    assert late_data["accepted_count"] == 1
+    assert late_data["rejected_count"] == 1
+
+    health_resp = planner_client.get(
+        f"/api/v1/integrations/sites/{world.site_a1_id}/health?stale_after_minutes=15"
+    )
+    assert health_resp.status_code == 200
+    health_data = health_resp.json()
+    assert health_data["protocol_mode"] == "read_only"
+    assert health_data["mqtt_topic_template"] == "ot/v1/{site_code}/{machine_code}/{event_type}"
+    assert "opc_ua_gateway" in health_data["supported_sources"]
+    assert "mqtt_gateway" in health_data["supported_sources"]
+    assert health_data["total_machines"] == 3
+    assert health_data["fresh_count"] == 1  # L01 remained fresh despite late 45-min-old event
+    assert health_data["no_telemetry_count"] == 2  # L02, L03
+
+    with pg_factory() as session:
+        assert session.scalar(select(func.count(MachineEvent.id))) == 3

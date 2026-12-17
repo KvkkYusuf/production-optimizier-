@@ -114,6 +114,7 @@ export function PilotGanttChart({ schedule, siteTimezone }: PilotGanttChartProps
 
   const trackWidthPx = Math.max(480, Math.round((totalSpanMinutes / 60) * zoomPxPerHour));
   const solverInfo = solverStatusInfo(schedule.plan.solver_status ?? "UNKNOWN");
+  const mlSummary = schedule.ml_prediction_summary ?? null;
 
   return (
     <section className="pilot-gantt-box" aria-label="Pilot Plan Gantt ve Detay Görünümü">
@@ -162,6 +163,70 @@ export function PilotGanttChart({ schedule, siteTimezone }: PilotGanttChartProps
           <strong>{formatDurationMinutes(schedule.kpis.makespan_minutes)}</strong>
         </div>
       </div>
+
+      {mlSummary && (
+        <div
+          className="pilot-transparency-box"
+          aria-label="Tahmin Doğruluğu ve Belirsizlik Özeti"
+        >
+          <strong>Tahmin Doğruluğu ve Belirsizlik:</strong>{" "}
+          {mlSummary.effective_mode === "ml_duration_model" ? (
+            <>
+              <span className="solver-badge solver-badge-ok">
+                ML Süre Modeli ({mlSummary.model_version_tag ?? "ridge"})
+              </span>{" "}
+              <span>
+                Holdout MAE:{" "}
+                <strong>
+                  {mlSummary.ml_mae_minutes != null
+                    ? `${mlSummary.ml_mae_minutes.toFixed(2)} dk`
+                    : "—"}
+                </strong>{" "}
+                (Baz MAE:{" "}
+                {mlSummary.baseline_mae_minutes != null
+                  ? `${mlSummary.baseline_mae_minutes.toFixed(2)} dk`
+                  : "—"}
+                {mlSummary.mae_improvement_ratio != null
+                  ? `, %${(mlSummary.mae_improvement_ratio * 100).toFixed(1)} iyileşme`
+                  : ""}
+                )
+              </span>{" "}
+              •{" "}
+              <span>
+                RMSE:{" "}
+                <strong>
+                  {mlSummary.ml_rmse_minutes != null
+                    ? `${mlSummary.ml_rmse_minutes.toFixed(2)} dk`
+                    : "—"}
+                </strong>
+              </span>{" "}
+              •{" "}
+              <span>
+                Konformal Bant:{" "}
+                <strong>
+                  ±
+                  {mlSummary.uncertainty_half_width_minutes != null
+                    ? `${mlSummary.uncertainty_half_width_minutes.toFixed(2)} dk`
+                    : "—"}{" "}
+                  / operasyon
+                </strong>
+              </span>{" "}
+              {mlSummary.drift_status && (
+                <span>
+                  • Drift: <strong>{mlSummary.drift_status}</strong>
+                </span>
+              )}
+            </>
+          ) : (
+            <>
+              <span className="solver-badge solver-badge-neutral">Standart Makine Hızları</span>
+              {mlSummary.fallback_reason && (
+                <span className="muted"> — {mlSummary.fallback_reason}</span>
+              )}
+            </>
+          )}
+        </div>
+      )}
 
       <div className="pilot-gantt-controls">
         <div className="pilot-gantt-filter-group">
@@ -325,6 +390,11 @@ export function PilotGanttChart({ schedule, siteTimezone }: PilotGanttChartProps
                   <td>{formatSiteDateTime(op.ends_at, siteTimezone)}</td>
                   <td>
                     {op.duration_minutes} dk / {op.setup_minutes} dk
+                    {op.uncertainty_half_width_minutes != null && (
+                      <div className="muted">
+                        ML ±{op.uncertainty_half_width_minutes.toFixed(1)} dk
+                      </div>
+                    )}
                   </td>
                   <td>
                     {op.is_late ? `⚠ Gecikmeli (${op.tardiness_minutes} dk)` : "✓ Zamanında"}
@@ -371,6 +441,29 @@ export function PilotGanttChart({ schedule, siteTimezone }: PilotGanttChartProps
                 ? `⚠ Gecikmeli (${selectedAssignment.tardiness_minutes} dk)`
                 : "✓ Zamanında"}
             </div>
+            {selectedAssignment.uncertainty_half_width_minutes != null &&
+              selectedAssignment.predicted_duration_minutes != null && (
+                <div>
+                  <strong>ML Süre Tahmini &amp; Belirsizlik:</strong>{" "}
+                  {selectedAssignment.predicted_duration_minutes} dk [
+                  {Math.max(
+                    1,
+                    Math.round(
+                      selectedAssignment.predicted_duration_minutes -
+                        selectedAssignment.uncertainty_half_width_minutes,
+                    ),
+                  )}
+                  ,{" "}
+                  {Math.round(
+                    selectedAssignment.predicted_duration_minutes +
+                      selectedAssignment.uncertainty_half_width_minutes,
+                  )}
+                  ] dk
+                  {selectedAssignment.standard_duration_minutes != null
+                    ? ` (Standart: ${selectedAssignment.standard_duration_minutes} dk)`
+                    : ""}
+                </div>
+              )}
           </div>
         </aside>
       )}

@@ -121,6 +121,7 @@ def post_optimization_run(
             include_downtime=payload.include_downtime,
             random_seed=payload.random_seed,
             objective_config=payload.objective_config,
+            duration_source=payload.duration_source,
         )
     except AuthorizationError as exc:
         _raise_opt_authz_error(db, principal, exc, target_site_id=payload.site_id)

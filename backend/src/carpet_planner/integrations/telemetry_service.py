@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -24,8 +25,13 @@ from carpet_planner.db.models import (
     Product,
     Site,
 )
+from carpet_planner.integrations.ot_gateway import (
+    MQTT_TOPIC_TEMPLATE,
+    READ_ONLY_PROTOCOL_MODE,
+)
 from carpet_planner.integrations.telemetry_reconciliation import (
     ALLOWED_TELEMETRY_QUALITY_CODES,
+    ALLOWED_TELEMETRY_SOURCES,
     AppOrderSnapshot,
     AppStockSnapshot,
     ExternalOrderSnapshot,
@@ -36,6 +42,7 @@ from carpet_planner.integrations.telemetry_reconciliation import (
     compute_machine_freshness,
     reconcile_inventory,
     reconcile_orders,
+    summarize_machine_freshness,
     validate_telemetry_record,
 )
 from carpet_planner.optimization.db_reschedule_service import authorize_calendar_event_write
@@ -81,6 +88,22 @@ class MachineEventView:
     occurred_at: datetime
     source_type: str
     quality_code: str
+
+
+@dataclass(frozen=True)
+class SiteIntegrationHealth:
+    """Site-level OT protocol contract and telemetry freshness summary."""
+
+    site_id: uuid.UUID
+    protocol_mode: str
+    mqtt_topic_template: str
+    supported_sources: tuple[str, ...]
+    stale_after_minutes: int
+    total_machines: int
+    fresh_count: int
+    stale_count: int
+    bad_quality_count: int
+    no_telemetry_count: int
 
 
 def ingest_telemetry_batch(
@@ -169,6 +192,15 @@ def ingest_telemetry_batch(
                 continue
             seen_keys.add(dedup_key)
             accepted_count += 1
+            payload_to_store: dict[str, Any] | None = (
+                dict(rec.raw_payload) if rec.raw_payload is not None else None
+            )
+            if rec.gateway_id is not None and rec.gateway_id.strip():
+                payload_to_store = payload_to_store or {}
+                payload_to_store.setdefault("gateway_id", rec.gateway_id.strip())
+            if rec.sequence_no is not None:
+                payload_to_store = payload_to_store or {}
+                payload_to_store.setdefault("sequence_no", rec.sequence_no)
             db.add(
                 MachineEvent(
                     machine_id=machine.id,
@@ -178,7 +210,7 @@ def ingest_telemetry_batch(
                     occurred_at=occ_utc,
                     source_type=rec.source_type,
                     quality_code=rec.quality_code,
-                    raw_payload=rec.raw_payload,
+                    raw_payload=payload_to_store,
                 )
             )
 
@@ -332,6 +364,37 @@ def get_site_telemetry_freshness(
     )
 
 
+def get_site_integration_health(
+    db: Session,
+    *,
+    principal: Principal,
+    site_id: uuid.UUID,
+    stale_after_minutes: int = 15,
+    now_utc: datetime | None = None,
+) -> SiteIntegrationHealth:
+    """Return read-only OT protocol metadata and machine telemetry health counts."""
+    rows = get_site_telemetry_freshness(
+        db,
+        principal=principal,
+        site_id=site_id,
+        stale_after_minutes=stale_after_minutes,
+        now_utc=now_utc,
+    )
+    summary = summarize_machine_freshness(rows)
+    return SiteIntegrationHealth(
+        site_id=site_id,
+        protocol_mode=READ_ONLY_PROTOCOL_MODE,
+        mqtt_topic_template=MQTT_TOPIC_TEMPLATE,
+        supported_sources=tuple(sorted(ALLOWED_TELEMETRY_SOURCES)),
+        stale_after_minutes=stale_after_minutes,
+        total_machines=summary.total_machines,
+        fresh_count=summary.fresh_count,
+        stale_count=summary.stale_count,
+        bad_quality_count=summary.bad_quality_count,
+        no_telemetry_count=summary.no_telemetry_count,
+    )
+
+
 def reconcile_site_orders(
     db: Session,
     *,
@@ -376,11 +439,30 @@ def reconcile_site_orders(
         )
         for key, qty in qty_by_key.items()
     ]
-    return reconcile_orders(
+    report = reconcile_orders(
         external_orders,
         app_orders,
         due_tolerance_minutes=due_tolerance_minutes,
     )
+    record_audit_event(
+        db,
+        company_id=site.company_id,
+        user_id=principal.user_id,
+        entity_type="erp_reconciliation",
+        entity_id=site.id,
+        action="erp_reconcile_orders",
+        new_values={
+            "site_id": site.id,
+            "external_count": report.external_count,
+            "app_count": report.app_count,
+            "matched_count": report.matched_count,
+            "mismatch_count": report.mismatch_count,
+            "missing_in_app_count": report.missing_in_app_count,
+            "missing_in_external_count": report.missing_in_external_count,
+        },
+    )
+    db.commit()
+    return report
 
 
 def reconcile_site_inventory(
@@ -418,4 +500,23 @@ def reconcile_site_inventory(
                 reserved=bal.reserved if bal is not None else Decimal(0),
             )
         )
-    return reconcile_inventory(external_stocks, app_stocks, tolerance=tolerance)
+    report = reconcile_inventory(external_stocks, app_stocks, tolerance=tolerance)
+    record_audit_event(
+        db,
+        company_id=site.company_id,
+        user_id=principal.user_id,
+        entity_type="erp_reconciliation",
+        entity_id=site.id,
+        action="erp_reconcile_inventory",
+        new_values={
+            "site_id": site.id,
+            "external_count": report.external_count,
+            "app_count": report.app_count,
+            "matched_count": report.matched_count,
+            "mismatch_count": report.mismatch_count,
+            "missing_in_app_count": report.missing_in_app_count,
+            "missing_in_external_count": report.missing_in_external_count,
+        },
+    )
+    db.commit()
+    return report

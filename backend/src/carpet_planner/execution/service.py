@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy import func, select
@@ -305,6 +305,167 @@ def start_assignment(
     )
 
 
+def _rollup_order_line_completed_quantity(
+    db: Session,
+    *,
+    assignment: PlanAssignment,
+    prod_op: ProductOperation,
+    good_quantity: Decimal,
+) -> OrderLine:
+    order_line = db.scalar(
+        select(OrderLine).where(OrderLine.id == assignment.order_line_id).with_for_update()
+    )
+    if order_line is None:
+        raise NotFoundError()
+
+    max_seq = db.scalar(
+        select(func.max(ProductOperation.sequence_no)).where(
+            ProductOperation.product_id == prod_op.product_id
+        )
+    )
+    if max_seq is not None and prod_op.sequence_no == int(max_seq) and good_quantity > 0:
+        order_line.completed_quantity = min(
+            order_line.quantity,
+            order_line.completed_quantity + good_quantity,
+        )
+    return order_line
+
+
+def pause_assignment(
+    db: Session,
+    *,
+    principal: Principal,
+    assignment_id: uuid.UUID,
+    paused_at: datetime | None = None,
+    good_quantity: Decimal = Decimal(0),
+    scrap_quantity: Decimal = Decimal(0),
+    downtime_minutes: int = 0,
+    downtime_reason: str | None = None,
+    energy_kwh: Decimal | None = None,
+) -> RecordedActualOutcome:
+    """Pause/stop a started assignment, closing its open segment and releasing it for resume."""
+    if good_quantity < 0:
+        raise ExecutionValidationError("good_quantity must be >= 0.")
+    if scrap_quantity < 0:
+        raise ExecutionValidationError("scrap_quantity must be >= 0.")
+    if downtime_minutes < 0:
+        raise ExecutionValidationError("downtime_minutes must be >= 0.")
+    if energy_kwh is not None and energy_kwh < 0:
+        raise ExecutionValidationError("energy_kwh must be >= 0 when provided.")
+
+    assignment, plan, site, prod_op = _load_locked_assignment_context(
+        db, principal=principal, assignment_id=assignment_id
+    )
+    if plan.status != "active":
+        raise ConflictError()
+    if assignment.status != "started":
+        raise ConflictError()
+
+    open_actual = db.scalar(
+        select(ProductionActual)
+        .where(
+            ProductionActual.plan_assignment_id == assignment.id,
+            ProductionActual.ended_at.is_(None),
+        )
+        .order_by(ProductionActual.created_at.desc())
+    )
+
+    if paused_at is not None:
+        resolved_pause = _ensure_utc(paused_at)
+        if (
+            open_actual is not None
+            and open_actual.started_at is not None
+            and resolved_pause <= _ensure_utc(open_actual.started_at)
+        ):
+            raise ExecutionValidationError("paused_at must be strictly after started_at.")
+    else:
+        resolved_pause = datetime.now(UTC)
+        if (
+            open_actual is not None
+            and open_actual.started_at is not None
+            and resolved_pause <= _ensure_utc(open_actual.started_at)
+        ):
+            resolved_pause = _ensure_utc(open_actual.started_at) + timedelta(seconds=1)
+
+    clean_reason = (
+        downtime_reason.strip()[:150] if downtime_reason and downtime_reason.strip() else None
+    )
+
+    if open_actual is not None:
+        actual = open_actual
+        actual.ended_at = resolved_pause
+        actual.good_quantity = good_quantity
+        actual.scrap_quantity = scrap_quantity
+        actual.downtime_minutes = downtime_minutes
+        actual.downtime_reason = clean_reason
+        actual.energy_kwh = energy_kwh
+        actual.recorded_by = principal.user_id
+    else:
+        actual = ProductionActual(
+            plan_assignment_id=assignment.id,
+            order_line_id=assignment.order_line_id,
+            machine_id=assignment.machine_id,
+            operation_id=prod_op.operation_id,
+            started_at=resolved_pause,
+            ended_at=resolved_pause,
+            good_quantity=good_quantity,
+            scrap_quantity=scrap_quantity,
+            energy_kwh=energy_kwh,
+            downtime_minutes=downtime_minutes,
+            downtime_reason=clean_reason,
+            source_type="manual",
+            recorded_by=principal.user_id,
+        )
+        db.add(actual)
+        db.flush()
+
+    assignment.status = "released"
+    order_line = _rollup_order_line_completed_quantity(
+        db,
+        assignment=assignment,
+        prod_op=prod_op,
+        good_quantity=good_quantity,
+    )
+
+    record_audit_event(
+        db,
+        company_id=site.company_id,
+        user_id=principal.user_id,
+        entity_type="production_actual",
+        entity_id=actual.id,
+        action="pause_operation",
+        new_values={
+            "plan_id": plan.id,
+            "assignment_id": assignment.id,
+            "assignment_status": assignment.status,
+            "paused_at": resolved_pause,
+            "good_quantity": good_quantity,
+            "scrap_quantity": scrap_quantity,
+            "downtime_minutes": downtime_minutes,
+            "downtime_reason": clean_reason,
+            "energy_kwh": energy_kwh,
+            "order_line_completed_quantity": order_line.completed_quantity,
+        },
+    )
+    db.commit()
+
+    return RecordedActualOutcome(
+        actual_id=actual.id,
+        assignment_id=assignment.id,
+        plan_id=plan.id,
+        assignment_status=assignment.status,
+        order_line_id=order_line.id,
+        order_line_completed_quantity=order_line.completed_quantity,
+        started_at=actual.started_at,
+        ended_at=actual.ended_at,
+        good_quantity=actual.good_quantity,
+        scrap_quantity=actual.scrap_quantity,
+        downtime_minutes=actual.downtime_minutes,
+        downtime_reason=actual.downtime_reason,
+        energy_kwh=actual.energy_kwh,
+    )
+
+
 def record_assignment_actual(
     db: Session,
     *,
@@ -395,22 +556,12 @@ def record_assignment_actual(
     elif assignment.status in {"planned", "released"}:
         assignment.status = "started"
 
-    order_line = db.scalar(
-        select(OrderLine).where(OrderLine.id == assignment.order_line_id).with_for_update()
+    order_line = _rollup_order_line_completed_quantity(
+        db,
+        assignment=assignment,
+        prod_op=prod_op,
+        good_quantity=good_quantity,
     )
-    if order_line is None:
-        raise NotFoundError()
-
-    max_seq = db.scalar(
-        select(func.max(ProductOperation.sequence_no)).where(
-            ProductOperation.product_id == prod_op.product_id
-        )
-    )
-    if max_seq is not None and prod_op.sequence_no == int(max_seq) and good_quantity > 0:
-        order_line.completed_quantity = min(
-            order_line.quantity,
-            order_line.completed_quantity + good_quantity,
-        )
 
     record_audit_event(
         db,

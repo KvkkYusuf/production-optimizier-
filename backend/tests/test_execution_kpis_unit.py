@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import pytest
+from pydantic import ValidationError
 
 from carpet_planner.analytics.execution_kpis import (
     ActualExecutionRecord,
     PlannedOperationRecord,
     compute_plan_vs_actual_report,
 )
+from carpet_planner.api.execution_schemas import PauseAssignmentRequest
 
 
 def test_compute_plan_vs_actual_report_handles_empty_actuals_honestly() -> None:
@@ -194,3 +197,73 @@ def test_compute_plan_vs_actual_report_measures_kpis_and_blocks_partial_energy()
     ]
     complete_report = compute_plan_vs_actual_report(plan_id, "Pilot v1", planned, actuals_complete)
     assert complete_report.energy_per_good_unit.value == pytest.approx(370.0 / 185.0, abs=1e-4)
+
+
+def test_paused_operation_counts_utilization_without_fake_completion() -> None:
+    base = datetime(2026, 12, 14, 6, 0, tzinfo=UTC)
+    plan_id = uuid.uuid4()
+    a1 = uuid.uuid4()
+
+    planned = [
+        PlannedOperationRecord(
+            assignment_id=a1,
+            order_no="ORD-PAUSE-1",
+            product_code="CARP-P",
+            operation_code="WEAVE",
+            sequence_no=1,
+            machine_code="L01",
+            assigned_quantity=100.0,
+            planned_start_utc=base,
+            planned_end_utc=base + timedelta(minutes=120),
+            setup_minutes=10,
+            status="released",
+            requested_due_at_utc=base + timedelta(hours=6),
+        )
+    ]
+    actuals = [
+        ActualExecutionRecord(
+            actual_id=uuid.uuid4(),
+            plan_assignment_id=a1,
+            machine_code="L01",
+            operation_code="WEAVE",
+            started_at_utc=base,
+            ended_at_utc=base + timedelta(minutes=60),
+            good_quantity=30.0,
+            scrap_quantity=2.0,
+            energy_kwh=40.0,
+            downtime_minutes=10,
+            downtime_reason="Yarn break",
+            source_type="manual",
+        )
+    ]
+
+    report = compute_plan_vs_actual_report(plan_id, "Pilot v1", planned, actuals)
+    assert report.data_quality.completed_operations_count == 0
+    assert report.schedule_adherence.value is None
+    assert report.on_time_delivery.value is None
+    assert report.actual_makespan_minutes is None
+    assert report.operations[0].actual_end_utc is None
+    assert report.operations[0].adherent is None
+    assert report.machine_utilization.value == pytest.approx(50.0 / 60.0, abs=1e-4)
+    assert report.scrap_rate.value == pytest.approx(2.0 / 32.0, abs=1e-4)
+    assert report.total_downtime_minutes == 10
+    assert report.energy_per_good_unit.value == pytest.approx(40.0 / 30.0, abs=1e-4)
+    assert report.period_end_utc == base + timedelta(minutes=120)
+
+
+def test_pause_assignment_request_validation() -> None:
+    valid = PauseAssignmentRequest(
+        downtime_minutes=10,
+        downtime_reason="Yarn break",
+        good_quantity=Decimal("12.5"),
+    )
+    assert valid.downtime_minutes == 10
+
+    with pytest.raises(ValidationError):
+        PauseAssignmentRequest(downtime_minutes=-1)
+    with pytest.raises(ValidationError):
+        PauseAssignmentRequest(good_quantity=Decimal("-0.1"))
+    with pytest.raises(ValidationError):
+        PauseAssignmentRequest(scrap_quantity=Decimal(-1))
+    with pytest.raises(ValidationError):
+        PauseAssignmentRequest(energy_kwh=Decimal(-5))

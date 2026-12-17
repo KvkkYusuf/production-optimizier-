@@ -113,6 +113,37 @@ def compute_processing_minutes(quantity: float, rate_per_hour: float) -> int:
     return math.ceil(exact_minutes)
 
 
+def build_duration_override_lookup(dataset: PlanningDataset) -> dict[tuple[str, int, str], int]:
+    """Index per-(order_no, sequence_no, machine_code) ML processing minute overrides."""
+    lookup: dict[tuple[str, int, str], int] = {}
+    for item in dataset.duration_overrides:
+        if item.processing_minutes < 1:
+            raise ValueError(
+                f"Duration override for {item.order_no}#{item.sequence_no} on {item.machine_code} "
+                f"must be >= 1, got {item.processing_minutes}."
+            )
+        lookup[(item.order_no, item.sequence_no, item.machine_code)] = int(item.processing_minutes)
+    return lookup
+
+
+def resolve_processing_minutes(
+    order_no: str,
+    sequence_no: int,
+    machine_code: str,
+    quantity: float,
+    rate_per_hour: float,
+    duration_overrides: Mapping[tuple[str, int, str], int] | None = None,
+) -> int:
+    """Return validated ML duration override when present, else standard capability minutes."""
+    if duration_overrides is not None:
+        override = duration_overrides.get((order_no, sequence_no, machine_code))
+        if override is not None:
+            if override < 1:
+                raise ValueError(f"Duration override must be >= 1, got {override}")
+            return override
+    return compute_processing_minutes(quantity, rate_per_hour)
+
+
 def compute_setup_minutes(
     machine_code: str,
     prev_pattern_color: str | None,
@@ -219,6 +250,8 @@ def verify_schedule(
     dataset: PlanningDataset,
     plan: SchedulePlan,
     config: ScheduleConfig,
+    *,
+    skip_calendar_keys: frozenset[tuple[str, int]] = frozenset(),
 ) -> list[str]:
     """Independently verify completeness, eligibility, no-overlap, setup/durations, and precedence."""
     violations: list[str] = []
@@ -239,6 +272,7 @@ def verify_schedule(
         (t.machine_code, t.from_pattern_color, t.to_pattern_color): t.minutes
         for t in dataset.setup_transitions
     }
+    override_lookup = build_duration_override_lookup(dataset)
     calendars = build_machine_calendars(dataset, config)
 
     expected_keys: set[tuple[str, int]] = set()
@@ -303,7 +337,14 @@ def verify_schedule(
                     f"({curr_op.product_code}/{curr_op.operation_code}/{curr_op.machine_group})."
                 )
             else:
-                expected_proc = compute_processing_minutes(order_obj.quantity, cap.rate_per_hour)
+                expected_proc = resolve_processing_minutes(
+                    curr_op.order_no,
+                    curr_op.sequence_no,
+                    machine_code,
+                    order_obj.quantity,
+                    cap.rate_per_hour,
+                    override_lookup,
+                )
                 if curr_op.processing_minutes != expected_proc:
                     violations.append(
                         f"Processing duration mismatch for {curr_op.order_no}#{curr_op.sequence_no}"
@@ -339,40 +380,42 @@ def verify_schedule(
                     f"proc=[{curr_op.start_minute},{curr_op.end_minute})."
                 )
             else:
-                if not cal.is_working_minute(curr_op.setup_start_minute):
-                    violations.append(
-                        f"Setup start {curr_op.setup_start_minute} for "
-                        f"{curr_op.order_no}#{curr_op.sequence_no} on {machine_code} is off-shift."
+                curr_op_key = (curr_op.order_no, curr_op.sequence_no)
+                if curr_op_key not in skip_calendar_keys:
+                    if not cal.is_working_minute(curr_op.setup_start_minute):
+                        violations.append(
+                            f"Setup start {curr_op.setup_start_minute} for "
+                            f"{curr_op.order_no}#{curr_op.sequence_no} on {machine_code} is off-shift."
+                        )
+                    if not cal.is_working_minute(curr_op.start_minute):
+                        violations.append(
+                            f"Processing start {curr_op.start_minute} for "
+                            f"{curr_op.order_no}#{curr_op.sequence_no} on {machine_code} is off-shift."
+                        )
+                    setup_work = cal.working_minutes_between(
+                        curr_op.setup_start_minute, curr_op.setup_end_minute
                     )
-                if not cal.is_working_minute(curr_op.start_minute):
-                    violations.append(
-                        f"Processing start {curr_op.start_minute} for "
-                        f"{curr_op.order_no}#{curr_op.sequence_no} on {machine_code} is off-shift."
+                    if setup_work != curr_op.setup_minutes:
+                        violations.append(
+                            f"Calendar setup work mismatch for {curr_op.order_no}#"
+                            f"{curr_op.sequence_no} on {machine_code}: expected "
+                            f"{curr_op.setup_minutes}, got {setup_work}."
+                        )
+                    gap_work = cal.working_minutes_between(
+                        curr_op.setup_end_minute, curr_op.start_minute
                     )
-                setup_work = cal.working_minutes_between(
-                    curr_op.setup_start_minute, curr_op.setup_end_minute
-                )
-                if setup_work != curr_op.setup_minutes:
-                    violations.append(
-                        f"Calendar setup work mismatch for {curr_op.order_no}#"
-                        f"{curr_op.sequence_no} on {machine_code}: expected "
-                        f"{curr_op.setup_minutes}, got {setup_work}."
-                    )
-                gap_work = cal.working_minutes_between(
-                    curr_op.setup_end_minute, curr_op.start_minute
-                )
-                if gap_work != 0:
-                    violations.append(
-                        f"Non-zero working gap ({gap_work} min) between setup and processing "
-                        f"for {curr_op.order_no}#{curr_op.sequence_no} on {machine_code}."
-                    )
-                proc_work = cal.working_minutes_between(curr_op.start_minute, curr_op.end_minute)
-                if proc_work != curr_op.processing_minutes:
-                    violations.append(
-                        f"Calendar processing work mismatch for {curr_op.order_no}#"
-                        f"{curr_op.sequence_no} on {machine_code}: expected "
-                        f"{curr_op.processing_minutes}, got {proc_work}."
-                    )
+                    if gap_work != 0:
+                        violations.append(
+                            f"Non-zero working gap ({gap_work} min) between setup and processing "
+                            f"for {curr_op.order_no}#{curr_op.sequence_no} on {machine_code}."
+                        )
+                    proc_work = cal.working_minutes_between(curr_op.start_minute, curr_op.end_minute)
+                    if proc_work != curr_op.processing_minutes:
+                        violations.append(
+                            f"Calendar processing work mismatch for {curr_op.order_no}#"
+                            f"{curr_op.sequence_no} on {machine_code}: expected "
+                            f"{curr_op.processing_minutes}, got {proc_work}."
+                        )
 
             prev_op = curr_op
 

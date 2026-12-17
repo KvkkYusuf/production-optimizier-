@@ -15,6 +15,7 @@ const STATUS_LABELS: Record<OperationChangeStatus, { text: string; className: st
   reassigned: { text: "MAKİNE DEĞİŞTİ", className: "badge-warn" },
   shifted: { text: "SAAT KAYDI", className: "badge-draft" },
   unchanged: { text: "DEĞİŞMEDİ", className: "badge-draft" },
+  added: { text: "YENİ EKLENDİ", className: "badge-warn" },
 };
 
 export function ReschedulePanel({ reschedule }: ReschedulePanelProps) {

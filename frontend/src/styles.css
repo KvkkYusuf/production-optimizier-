@@ -1140,3 +1140,69 @@ th {
   gap: 6px;
   align-items: center;
 }
+
+.pilot-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 0.9rem;
+}
+
+.reschedule-trigger-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.reschedule-trigger-card {
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: #f8fafc;
+}
+
+.reschedule-diff-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 170px;
+}
+
+.reschedule-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.reschedule-bar-label {
+  font-size: 0.72rem;
+  color: #475569;
+  width: 28px;
+}
+
+.reschedule-bar-track {
+  position: relative;
+  flex: 1;
+  height: 10px;
+  background: #e2e8f0;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.reschedule-bar-old {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: #94a3b8;
+  border-radius: 4px;
+}
+
+.reschedule-bar-new {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: #2563eb;
+  border-radius: 4px;
+}

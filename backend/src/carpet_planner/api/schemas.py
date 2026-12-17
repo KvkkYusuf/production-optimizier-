@@ -203,6 +203,7 @@ class OperationChangeDto(BaseModel):
         "unchanged",
         "shifted",
         "reassigned",
+        "added",
     ]
     old_machine_code: str
     new_machine_code: str

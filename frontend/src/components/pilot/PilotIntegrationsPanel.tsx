@@ -37,10 +37,14 @@ const TELEMETRY_QUALITY_CODES = ["good", "uncertain", "bad", "stale"] as const;
 const TELEMETRY_SOURCE_TYPES = [
   "gateway_http",
   "edge_gateway",
+  "opc_ua_gateway",
+  "mqtt_gateway",
   "mes_feed",
   "scada_readonly",
   "manual",
 ] as const;
+
+const MQTT_TOPIC_STANDARD = "ot/v1/{site_code}/{machine_code}/{event_type}";
 
 function freshnessBadge(status: TelemetryFreshnessStatus): {
   label: string;
@@ -84,6 +88,7 @@ export function PilotIntegrationsPanel({
   const [ingestEventType, setIngestEventType] = useState<string>("heartbeat");
   const [ingestQualityCode, setIngestQualityCode] = useState<string>("good");
   const [ingestSourceType, setIngestSourceType] = useState<string>("gateway_http");
+  const [ingestGatewayId, setIngestGatewayId] = useState<string>("");
   const [ingestValue, setIngestValue] = useState<string>("");
   const [ingestUnit, setIngestUnit] = useState<string>("");
   const [ingesting, setIngesting] = useState<boolean>(false);
@@ -170,6 +175,7 @@ export function PilotIntegrationsPanel({
             quality_code: ingestQualityCode,
             event_value: ingestValue.trim() || null,
             unit: ingestUnit.trim() || null,
+            gateway_id: ingestGatewayId.trim() || null,
           },
         ],
         csrfToken,
@@ -292,11 +298,19 @@ export function PilotIntegrationsPanel({
     }
   }
 
+  const freshCount = freshnessRows.filter((r) => r.freshness_status === "fresh").length;
+  const staleCount = freshnessRows.filter((r) => r.freshness_status === "stale").length;
+  const badQualityCount = freshnessRows.filter((r) => r.freshness_status === "bad_quality").length;
+  const noTelemetryCount = freshnessRows.filter(
+    (r) => r.freshness_status === "no_telemetry",
+  ).length;
+
   return (
     <section className="pilot-card" aria-label="Salt Okunur OT Telemetri ve ERP Mutabakatı">
       <div className="pilot-status-banner" role="note">
         <strong>Salt Okunur OT/ERP Entegrasyonu</strong> — Makine/PLC kontrol komutu gönderilmez;
-        mutabakat veritabanını değiştirmez.
+        mutabakat veritabanını değiştirmez. MQTT konu standardı:{" "}
+        <code>{MQTT_TOPIC_STANDARD}</code>
       </div>
 
       <div className="pilot-section-divider">
@@ -348,6 +362,29 @@ export function PilotIntegrationsPanel({
                 {telemetryError}
               </div>
             )}
+
+            <div className="pilot-kpi-strip" aria-label="Telemetri Sağlık Özeti">
+              <div className="pilot-kpi-pill">
+                <span className="muted">Toplam Makine</span>
+                <strong>{freshnessRows.length}</strong>
+              </div>
+              <div className="pilot-kpi-pill">
+                <span className="muted">Güncel</span>
+                <strong>{freshCount}</strong>
+              </div>
+              <div className="pilot-kpi-pill">
+                <span className="muted">Bayat</span>
+                <strong>{staleCount}</strong>
+              </div>
+              <div className="pilot-kpi-pill">
+                <span className="muted">Kötü Kalite</span>
+                <strong>{badQualityCount}</strong>
+              </div>
+              <div className="pilot-kpi-pill">
+                <span className="muted">Telemetri Yok</span>
+                <strong>{noTelemetryCount}</strong>
+              </div>
+            </div>
 
             <table className="pilot-table" aria-label="Makine Telemetri Tazeliği Tablosu">
               <thead>
@@ -573,6 +610,17 @@ export function PilotIntegrationsPanel({
                   placeholder="Örn: m2/h"
                 />
               </label>
+
+              <label>
+                Gateway Kimliği (opsiyonel)
+                <input
+                  type="text"
+                  aria-label="Telemetri Gateway Kimliği"
+                  value={ingestGatewayId}
+                  onChange={(e) => setIngestGatewayId(e.target.value)}
+                  placeholder="Örn: gw-dokuma-01"
+                />
+              </label>
             </div>
 
             {ingestError && (
@@ -582,8 +630,19 @@ export function PilotIntegrationsPanel({
             )}
             {ingestResult && (
               <div role="status" className="pilot-status-banner">
-                Kabul edilen: {ingestResult.accepted_count} • Tekrar (dedup):{" "}
-                {ingestResult.duplicate_count} • Reddedilen: {ingestResult.rejected_count}
+                <div>
+                  Kabul edilen: {ingestResult.accepted_count} • Tekrar (dedup):{" "}
+                  {ingestResult.duplicate_count} • Reddedilen: {ingestResult.rejected_count}
+                </div>
+                {ingestResult.rejected.length > 0 && (
+                  <ul aria-label="Reddedilen Telemetri Detayları">
+                    {ingestResult.rejected.map((item) => (
+                      <li key={`${item.index}-${item.machine_code}`}>
+                        #{item.index} ({item.machine_code}): {item.reasons.join("; ")}
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
             )}
 

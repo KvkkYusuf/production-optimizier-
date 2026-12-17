@@ -119,6 +119,9 @@ class EnrichedPlanAssignmentResponse(BaseModel):
     tardiness_minutes: int
     is_late: bool
     status: str
+    standard_duration_minutes: int | None = None
+    predicted_duration_minutes: int | None = None
+    uncertainty_half_width_minutes: float | None = None
 
 
 class PlanMachineRowResponse(BaseModel):
@@ -147,6 +150,23 @@ class PlanKpiSummaryResponse(BaseModel):
     makespan_minutes: int
 
 
+class PlanMlPredictionSummaryResponse(BaseModel):
+    """ML prediction accuracy, conformal uncertainty, and drift metadata attached to a plan."""
+
+    requested_mode: str
+    effective_mode: str
+    model_version_id: str | None = None
+    model_version_tag: str | None = None
+    baseline_mae_minutes: float | None = None
+    ml_mae_minutes: float | None = None
+    ml_rmse_minutes: float | None = None
+    mae_improvement_ratio: float | None = None
+    uncertainty_half_width_minutes: float | None = None
+    drift_status: str | None = None
+    drift_mae_ratio: float | None = None
+    fallback_reason: str | None = None
+
+
 class PlanScheduleResponse(BaseModel):
     """Enriched plan schedule payload for Pilot Gantt, detail panel, and transparency."""
 
@@ -157,6 +177,7 @@ class PlanScheduleResponse(BaseModel):
     assignments: list[EnrichedPlanAssignmentResponse]
     constraints_applied: list[str]
     assumptions_and_warnings: list[str]
+    ml_prediction_summary: PlanMlPredictionSummaryResponse | None = None
 
 
 class PlanComparisonKpiDeltaResponse(BaseModel):

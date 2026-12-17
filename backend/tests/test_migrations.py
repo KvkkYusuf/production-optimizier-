@@ -20,9 +20,11 @@ from carpet_planner.db.models import (
     Company,
     Machine,
     MachineCapabilityRow,
+    MlModelVersion,
     Operation,
     OrderRow,
     ProductionPlan,
+    RescheduleEvent,
     Site,
     User,
     UserSite,
@@ -63,6 +65,8 @@ EXPECTED_TABLES: frozenset[str] = frozenset(
         "optimization_runs",
         "import_jobs",
         "audit_logs",
+        "ml_model_versions",
+        "reschedule_events",
     }
 )
 
@@ -75,8 +79,8 @@ def _alembic_config(db_url: str | None = None) -> Config:
     return cfg
 
 
-def test_metadata_contains_all_30_tables_from_02_and_02a() -> None:
-    assert len(EXPECTED_TABLES) == 30
+def test_metadata_contains_all_32_tables_from_02_02a_ml_and_reschedule_events() -> None:
+    assert len(EXPECTED_TABLES) == 32
     assert set(Base.metadata.tables.keys()) == EXPECTED_TABLES
 
 
@@ -88,11 +92,16 @@ def test_alembic_offline_sql_generation_upgrade_and_downgrade(
     assert "CREATE EXTENSION IF NOT EXISTS pgcrypto" in up_sql
     assert "CREATE TABLE user_sites" in up_sql
     assert "CREATE TABLE sessions" in up_sql
+    assert "CREATE TABLE ml_model_versions" in up_sql
+    assert "CREATE TABLE reschedule_events" in up_sql
+    assert "uq_active_ml_model" in up_sql
     assert "NULLS NOT DISTINCT" in up_sql
     assert "WHERE status = 'active'" in up_sql
 
-    command.downgrade(_alembic_config(), "0001_initial_schema:base", sql=True)
+    command.downgrade(_alembic_config(), "0003_reschedule_events:base", sql=True)
     down_sql = capsys.readouterr().out
+    assert "DROP TABLE reschedule_events" in down_sql
+    assert "DROP TABLE ml_model_versions" in down_sql
     assert "DROP TABLE companies" in down_sql
     assert "DROP TABLE audit_logs" in down_sql
 
@@ -280,6 +289,77 @@ def test_postgres_enforces_tenant_fks_active_plan_and_capability_constraints() -
                         operation_id=op_weave.id,
                         rate_per_hour=Decimal("50.0"),
                         rate_uom="m2",
+                    )
+                )
+                session.flush()
+
+            # 7. Cross-tenant ml_model_versions (company_a -> site_b) rejected by composite FK
+            with pytest.raises(IntegrityError), session.begin_nested():
+                session.add(
+                    MlModelVersion(
+                        company_id=comp_a.id,
+                        site_id=site_b.id,
+                        version_no=1,
+                        version_tag="ridge-v1",
+                        status="candidate",
+                        model_beats_baseline=True,
+                        feature_names=["quantity"],
+                        training_config={},
+                        readiness_summary={},
+                        metrics_summary={},
+                        artifact_payload={},
+                    )
+                )
+                session.flush()
+
+            # 8. Only one active ml_model_version per (site_id, model_type)
+            session.add(
+                MlModelVersion(
+                    company_id=comp_a.id,
+                    site_id=site_a.id,
+                    version_no=1,
+                    version_tag="ridge-v1",
+                    status="active",
+                    model_beats_baseline=True,
+                    feature_names=["quantity"],
+                    training_config={},
+                    readiness_summary={},
+                    metrics_summary={},
+                    artifact_payload={},
+                )
+            )
+            session.flush()
+
+            with pytest.raises(IntegrityError), session.begin_nested():
+                session.add(
+                    MlModelVersion(
+                        company_id=comp_a.id,
+                        site_id=site_a.id,
+                        version_no=2,
+                        version_tag="ridge-v2",
+                        status="active",
+                        model_beats_baseline=True,
+                        feature_names=["quantity"],
+                        training_config={},
+                        readiness_summary={},
+                        metrics_summary={},
+                        artifact_payload={},
+                    )
+                )
+                session.flush()
+
+            # 9. Cross-tenant reschedule_events (company_a -> site_b) rejected by composite FK
+            with pytest.raises(IntegrityError), session.begin_nested():
+                session.add(
+                    RescheduleEvent(
+                        company_id=comp_a.id,
+                        site_id=site_b.id,
+                        event_type="shift_change",
+                        severity="medium",
+                        status="open",
+                        occurred_at=start,
+                        summary="Cross-tenant event",
+                        details={},
                     )
                 )
                 session.flush()

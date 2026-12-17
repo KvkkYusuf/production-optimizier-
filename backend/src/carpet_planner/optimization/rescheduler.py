@@ -5,7 +5,8 @@ from __future__ import annotations
 import math
 import time
 from collections import defaultdict
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from typing import Literal
@@ -21,6 +22,7 @@ from carpet_planner.planning.kpi import PlanKpiReport, compute_plan_kpis
 from carpet_planner.planning.models import (
     DowntimeEvent,
     MachineCapability,
+    OperationDurationOverride,
     Order,
     PlanningDataset,
     Product,
@@ -30,11 +32,12 @@ from carpet_planner.planning.schedule import (
     ScheduleConfig,
     ScheduledOperation,
     SchedulePlan,
+    build_duration_override_lookup,
     build_machine_calendars,
     build_schedule_plan,
-    compute_processing_minutes,
     compute_setup_minutes,
     priority_weight,
+    resolve_processing_minutes,
     verify_schedule,
 )
 
@@ -45,7 +48,138 @@ ChangeStatus = Literal[
     "unchanged",
     "shifted",
     "reassigned",
+    "added",
 ]
+
+
+@dataclass(frozen=True)
+class OperationProgress:
+    """Measured shop-floor progress for a planned operation at reschedule time."""
+
+    status: Literal["completed", "in_progress", "not_started"]
+    completed_quantity: float | None = None
+    total_quantity: float | None = None
+    actual_end_utc: datetime | None = None
+
+
+@dataclass(frozen=True)
+class RescheduleCostRates:
+    """Explicit user-supplied unit cost rates for quantifying reschedule impact."""
+
+    lateness_penalty_per_hour: float | None = None
+    setup_cost_per_hour: float | None = None
+    reassignment_cost_per_op: float | None = None
+    currency: str = "TRY"
+
+    def __post_init__(self) -> None:
+        clean_currency = self.currency.strip().upper()
+        if not (3 <= len(clean_currency) <= 8):
+            raise ValueError("currency must be 3..8 characters")
+        object.__setattr__(self, "currency", clean_currency)
+        for field_name, val in (
+            ("lateness_penalty_per_hour", self.lateness_penalty_per_hour),
+            ("setup_cost_per_hour", self.setup_cost_per_hour),
+            ("reassignment_cost_per_op", self.reassignment_cost_per_op),
+        ):
+            if val is not None and (not math.isfinite(val) or val < 0):
+                raise ValueError(f"{field_name} must be finite and >= 0")
+
+
+@dataclass(frozen=True)
+class RescheduleCostImpact:
+    """Time, lateness, disruption, and optional rate-based cost deltas across a reschedule."""
+
+    late_orders_delta: int
+    total_lateness_delta_minutes: int
+    weighted_lateness_delta_minutes: int
+    setup_delta_minutes: int
+    makespan_delta_minutes: int
+    reassigned_operations_count: int
+    shifted_operations_count: int
+    added_operations_count: int
+    currency: str
+    lateness_cost_delta: float | None
+    setup_cost_delta: float | None
+    reassignment_cost: float | None
+    total_estimated_cost_delta: float | None
+    cost_basis_note: str
+
+
+def compute_reschedule_cost_impact(
+    *,
+    original_kpi: PlanKpiReport,
+    rescheduled_kpi: PlanKpiReport,
+    reassigned_count: int,
+    shifted_count: int,
+    added_count: int,
+    cost_rates: RescheduleCostRates | None = None,
+) -> RescheduleCostImpact:
+    """Compute delay/disruption deltas and monetary impact only for supplied unit rates."""
+    late_orders_delta = rescheduled_kpi.late_orders - original_kpi.late_orders
+    total_lateness_delta = (
+        rescheduled_kpi.total_lateness_minutes - original_kpi.total_lateness_minutes
+    )
+    weighted_lateness_delta = (
+        rescheduled_kpi.weighted_lateness_minutes - original_kpi.weighted_lateness_minutes
+    )
+    setup_delta = rescheduled_kpi.total_setup_minutes - original_kpi.total_setup_minutes
+    makespan_delta = rescheduled_kpi.makespan_minutes - original_kpi.makespan_minutes
+
+    currency = cost_rates.currency if cost_rates is not None else "TRY"
+    lateness_cost: float | None = None
+    setup_cost: float | None = None
+    reassignment_cost: float | None = None
+    total_cost: float | None = None
+
+    if cost_rates is not None:
+        parts: list[float] = []
+        if cost_rates.lateness_penalty_per_hour is not None:
+            lateness_cost = round(
+                (total_lateness_delta / 60.0) * cost_rates.lateness_penalty_per_hour, 2
+            )
+            parts.append(lateness_cost)
+        if cost_rates.setup_cost_per_hour is not None:
+            setup_cost = round((setup_delta / 60.0) * cost_rates.setup_cost_per_hour, 2)
+            parts.append(setup_cost)
+        if cost_rates.reassignment_cost_per_op is not None:
+            reassignment_cost = round(
+                reassigned_count * cost_rates.reassignment_cost_per_op, 2
+            )
+            parts.append(reassignment_cost)
+        if parts:
+            total_cost = round(sum(parts), 2)
+
+    if total_cost is None:
+        note = (
+            "Birim maliyet oranları girilmediği için yalnızca süre ve gecikme farkları gösterilir; "
+            "tahmini parasal maliyet üretilmedi."
+        )
+    else:
+        supplied_labels: list[str] = []
+        if lateness_cost is not None:
+            supplied_labels.append("gecikme")
+        if setup_cost is not None:
+            supplied_labels.append("hazırlık")
+        if reassignment_cost is not None:
+            supplied_labels.append("makine değişimi")
+        note = f"Kullanıcı birim oranlarıyla hesaplandı ({', '.join(supplied_labels)})."
+
+    return RescheduleCostImpact(
+        late_orders_delta=late_orders_delta,
+        total_lateness_delta_minutes=total_lateness_delta,
+        weighted_lateness_delta_minutes=weighted_lateness_delta,
+        setup_delta_minutes=setup_delta,
+        makespan_delta_minutes=makespan_delta,
+        reassigned_operations_count=reassigned_count,
+        shifted_operations_count=shifted_count,
+        added_operations_count=added_count,
+        currency=currency,
+        lateness_cost_delta=lateness_cost,
+        setup_cost_delta=setup_cost,
+        reassignment_cost=reassignment_cost,
+        total_estimated_cost_delta=total_cost,
+        cost_basis_note=note,
+    )
 
 
 @dataclass(frozen=True)
@@ -56,6 +190,7 @@ class RescheduleConfig:
     max_time_seconds: float = 6.0
     num_workers: int = 8
     deviation_weight: int = 10
+    cost_rates: RescheduleCostRates | None = None
 
     def __post_init__(self) -> None:
         if self.event_time_utc.tzinfo is None or self.event_time_utc.utcoffset() is None:
@@ -84,6 +219,7 @@ class OperationChange:
     new_end_utc: datetime
     start_shift_minutes: int
     end_shift_minutes: int
+    remaining_minutes: int = 0
 
 
 @dataclass(frozen=True)
@@ -109,6 +245,8 @@ class RescheduleResult:
     total_lateness_delta: int | None
     makespan_delta: int | None
     setup_delta: int | None
+    added_count: int = 0
+    cost_impact: RescheduleCostImpact | None = None
 
 
 @dataclass(frozen=True)
@@ -139,6 +277,7 @@ def _reschedule_remaining_edd(
     frozen_last_pc: dict[str, str | None],
 ) -> SchedulePlan:
     plan_start = config_dt.plan_start_utc.astimezone(UTC)
+    override_lookup = build_duration_override_lookup(dataset)
     all_ops = list(frozen_ops)
     machine_free = dict(machine_avail_min)
     machine_last_pc = dict(frozen_last_pc)
@@ -232,7 +371,14 @@ def _reschedule_remaining_edd(
                     cap_cand.setup_minutes,
                     transition_lookup,
                 )
-                pm = compute_processing_minutes(order_c.quantity, cap_cand.rate_per_hour)
+                pm = resolve_processing_minutes(
+                    order_c.order_no,
+                    step_c.sequence_no,
+                    cap_cand.machine_code,
+                    order_c.quantity,
+                    cap_cand.rate_per_hour,
+                    override_lookup,
+                )
                 earliest = max(machine_free[cap_cand.machine_code], ready_min)
                 ss = cal.next_working_minute(earliest)
                 se = cal.advance_working_minutes(ss, sm)
@@ -288,9 +434,11 @@ def _solve_residual_cpsat(
     transition_machines: set[str],
     machine_avail_min: dict[str, int],
     frozen_last_pc: dict[str, str | None],
+    added_keys: set[tuple[str, int]],
 ) -> tuple[str, SchedulePlan | None, float]:
     start_clock = time.perf_counter()
     plan_start = config_dt.plan_start_utc.astimezone(UTC)
+    override_lookup = build_duration_override_lookup(dataset)
 
     edd_days = math.ceil(edd_residual_plan.metrics.makespan_minutes / 1440)
     tight_days = max(1, min(config_dt.horizon_days, edd_days + 7))
@@ -348,7 +496,14 @@ def _solve_residual_cpsat(
                 continue
 
             ws_min = cal.working_minutes_between(0, machine_avail_min[m_code])
-            proc_min = compute_processing_minutes(order_obj.quantity, cap_item.rate_per_hour)
+            proc_min = resolve_processing_minutes(
+                order_obj.order_no,
+                orig_op.sequence_no,
+                m_code,
+                order_obj.quantity,
+                cap_item.rate_per_hour,
+                override_lookup,
+            )
             first_setup = compute_setup_minutes(
                 m_code,
                 frozen_last_pc[m_code],
@@ -520,7 +675,7 @@ def _solve_residual_cpsat(
     order_end_exprs: list[cp_model.IntVar] = []
     frozen_max_end = max((f.end_minute for f in frozen_ops), default=0)
 
-    scale = horizon_minutes + reschedule_config.deviation_weight * len(ordered_unstarted) + 1
+    scale = horizon_minutes + (reschedule_config.deviation_weight * 2) * len(ordered_unstarted) + 1
     for order_obj in sorted(dataset.orders, key=lambda o: o.order_no):
         last_step = routings_by_product[order_obj.product_code][-1]
         last_key = (order_obj.order_no, last_step.sequence_no)
@@ -543,6 +698,9 @@ def _solve_residual_cpsat(
     deviation_weights: list[int] = []
     if reschedule_config.deviation_weight > 0:
         for op_idx, orig_op in enumerate(ordered_unstarted):
+            key = (orig_op.order_no, orig_op.sequence_no)
+            if key in added_keys:
+                continue
             orig_cand = next(
                 (c for c in candidates_by_op[op_idx] if c.machine_code == orig_op.machine_code),
                 None,
@@ -550,6 +708,13 @@ def _solve_residual_cpsat(
             if orig_cand is not None:
                 deviation_lits.append(orig_cand.x.Not())
                 deviation_weights.append(reschedule_config.deviation_weight)
+            if event_minute <= orig_op.setup_start_minute <= horizon_minutes:
+                shift_lit = model.new_bool_var(f"rshift_{op_idx}")
+                model.add(op_setup_start[op_idx] == orig_op.setup_start_minute).only_enforce_if(
+                    shift_lit.Not()
+                )
+                deviation_lits.append(shift_lit)
+                deviation_weights.append(max(1, reschedule_config.deviation_weight // 2))
 
     model.minimize(
         cp_model.LinearExpr.weighted_sum(
@@ -656,6 +821,8 @@ def reschedule_after_downtime(
     base_plan: SchedulePlan,
     config: ScheduleConfig,
     reschedule_config: RescheduleConfig,
+    *,
+    operation_progress: Mapping[tuple[str, int], OperationProgress] | None = None,
 ) -> RescheduleResult:
     """Freeze completed/active operations and reschedule remaining work around downtime events."""
     plan_start = config.plan_start_utc.astimezone(UTC)
@@ -664,12 +831,19 @@ def reschedule_after_downtime(
         raise ValueError("event_time_utc must not precede plan_start_utc")
 
     event_minute = int((event_utc - plan_start).total_seconds() // 60)
+    config_no_dt = ScheduleConfig(
+        plan_start_utc=plan_start,
+        site_timezone=config.site_timezone,
+        horizon_days=config.horizon_days,
+        include_downtime=False,
+    )
     config_dt = ScheduleConfig(
         plan_start_utc=plan_start,
         site_timezone=config.site_timezone,
         horizon_days=config.horizon_days,
         include_downtime=True,
     )
+    calendars_no_dt = build_machine_calendars(dataset, config_no_dt)
     calendars_dt = build_machine_calendars(dataset, config_dt)
     original_kpi = compute_plan_kpis(dataset, base_plan, config)
 
@@ -698,18 +872,96 @@ def reschedule_after_downtime(
     frozen_ops: list[ScheduledOperation] = []
     unstarted_ops: list[ScheduledOperation] = []
     frozen_status: dict[tuple[str, int], ChangeStatus] = {}
+    remaining_by_key: dict[tuple[str, int], int] = {}
+    skip_calendar_keys: set[tuple[str, int]] = set()
+    extra_overrides: list[OperationDurationOverride] = list(dataset.duration_overrides)
+    overrides_changed = False
+    base_plan_keys: set[tuple[str, int]] = set()
 
     for op in sorted(base_plan.operations, key=lambda o: (o.setup_start_minute, o.end_minute)):
         key = (op.order_no, op.sequence_no)
-        if op.end_minute <= event_minute:
+        base_plan_keys.add(key)
+        progress = operation_progress.get(key) if operation_progress is not None else None
+        is_completed = (
+            progress is not None and progress.status == "completed"
+        ) or (progress is None and op.end_minute <= event_minute)
+        is_in_progress = not is_completed and (
+            (progress is not None and progress.status == "in_progress")
+            or (progress is None and op.setup_start_minute < event_minute < op.end_minute)
+        )
+
+        if is_completed:
             frozen_ops.append(op)
             frozen_status[key] = "completed"
-        elif op.setup_start_minute < event_minute < op.end_minute:
+            remaining_by_key[key] = 0
             cal_dt = calendars_dt[op.machine_code]
+            if progress is not None and (
+                not cal_dt.is_working_minute(op.setup_start_minute)
+                or not cal_dt.is_working_minute(op.start_minute)
+                or cal_dt.working_minutes_between(op.setup_start_minute, op.setup_end_minute)
+                != op.setup_minutes
+                or cal_dt.working_minutes_between(op.start_minute, op.end_minute)
+                != op.processing_minutes
+            ):
+                skip_calendar_keys.add(key)
+        elif is_in_progress:
+            cal_no_dt = calendars_no_dt[op.machine_code]
+            cal_dt = calendars_dt[op.machine_code]
+            elapsed_proc_work = (
+                cal_no_dt.working_minutes_between(
+                    op.start_minute, min(event_minute, op.end_minute)
+                )
+                if event_minute > op.start_minute
+                else 0
+            )
+            if (
+                progress is not None
+                and progress.completed_quantity is not None
+                and progress.total_quantity is not None
+                and progress.total_quantity > 0
+                and progress.completed_quantity > 0
+            ):
+                remaining_ratio = max(
+                    0.0, 1.0 - min(1.0, progress.completed_quantity / progress.total_quantity)
+                )
+                remaining_proc = (
+                    max(1, math.ceil(op.processing_minutes * remaining_ratio))
+                    if remaining_ratio > 0
+                    else 1
+                )
+                effective_proc = max(1, elapsed_proc_work + remaining_proc)
+                extra_overrides = [
+                    ovr
+                    for ovr in extra_overrides
+                    if (ovr.order_no, ovr.sequence_no, ovr.machine_code)
+                    != (op.order_no, op.sequence_no, op.machine_code)
+                ]
+                extra_overrides.append(
+                    OperationDurationOverride(
+                        order_no=op.order_no,
+                        sequence_no=op.sequence_no,
+                        machine_code=op.machine_code,
+                        processing_minutes=effective_proc,
+                    )
+                )
+                overrides_changed = True
+            else:
+                effective_proc = op.processing_minutes
+
             new_se = cal_dt.advance_working_minutes(op.setup_start_minute, op.setup_minutes)
             new_ps = cal_dt.next_working_minute(new_se)
-            new_pe = cal_dt.advance_working_minutes(new_ps, op.processing_minutes)
-            if (new_se, new_ps, new_pe) == (op.setup_end_minute, op.start_minute, op.end_minute):
+            new_pe = cal_dt.advance_working_minutes(new_ps, effective_proc)
+            remaining_by_key[key] = (
+                cal_dt.working_minutes_between(min(event_minute, new_pe), new_pe)
+                if new_pe > event_minute
+                else 0
+            )
+            if (new_se, new_ps, new_pe, effective_proc) == (
+                op.setup_end_minute,
+                op.start_minute,
+                op.end_minute,
+                op.processing_minutes,
+            ):
                 frozen_ops.append(op)
                 frozen_status[key] = "in_progress_locked"
             else:
@@ -728,12 +980,44 @@ def reschedule_after_downtime(
                     start_utc=plan_start + timedelta(minutes=new_ps),
                     end_utc=plan_start + timedelta(minutes=new_pe),
                     setup_minutes=op.setup_minutes,
-                    processing_minutes=op.processing_minutes,
+                    processing_minutes=effective_proc,
                 )
                 frozen_ops.append(paused_op)
                 frozen_status[key] = "in_progress_paused"
         else:
             unstarted_ops.append(op)
+
+    added_keys: set[tuple[str, int]] = set()
+    for order_obj in sorted(dataset.orders, key=lambda o: o.order_no):
+        for step in routings_by_product.get(order_obj.product_code, ()):
+            key = (order_obj.order_no, step.sequence_no)
+            if key not in base_plan_keys:
+                added_keys.add(key)
+                unstarted_ops.append(
+                    ScheduledOperation(
+                        order_no=order_obj.order_no,
+                        product_code=order_obj.product_code,
+                        sequence_no=step.sequence_no,
+                        operation_code=step.operation_code,
+                        machine_group=step.machine_group,
+                        machine_code="",
+                        setup_start_minute=event_minute,
+                        setup_end_minute=event_minute,
+                        start_minute=event_minute,
+                        end_minute=event_minute + 1,
+                        setup_start_utc=event_utc,
+                        start_utc=event_utc,
+                        end_utc=event_utc + timedelta(minutes=1),
+                        setup_minutes=0,
+                        processing_minutes=1,
+                    )
+                )
+
+    working_dataset = (
+        replace(dataset, duration_overrides=tuple(extra_overrides))
+        if overrides_changed
+        else dataset
+    )
 
     machine_avail_min: dict[str, int] = {m: event_minute for m in calendars_dt}
     frozen_last_pc: dict[str, str | None] = {m: None for m in calendars_dt}
@@ -745,14 +1029,14 @@ def reschedule_after_downtime(
 
     if not unstarted_ops:
         rescheduled_plan: SchedulePlan | None = build_schedule_plan(
-            dataset, config_dt, frozen_ops, algorithm="CP-SAT-RESCHEDULE", status="OPTIMAL"
+            working_dataset, config_dt, frozen_ops, algorithm="CP-SAT-RESCHEDULE", status="OPTIMAL"
         )
         status_name = "OPTIMAL"
         solve_seconds = 0.0
     else:
         try:
             edd_residual = _reschedule_remaining_edd(
-                dataset=dataset,
+                dataset=working_dataset,
                 config_dt=config_dt,
                 event_minute=event_minute,
                 frozen_ops=frozen_ops,
@@ -775,7 +1059,7 @@ def reschedule_after_downtime(
             solve_seconds = 0.0
         else:
             status_name, rescheduled_plan, solve_seconds = _solve_residual_cpsat(
-                dataset=dataset,
+                dataset=working_dataset,
                 config_dt=config_dt,
                 reschedule_config=reschedule_config,
                 event_minute=event_minute,
@@ -790,6 +1074,7 @@ def reschedule_after_downtime(
                 transition_machines=transition_machines,
                 machine_avail_min=machine_avail_min,
                 frozen_last_pc=frozen_last_pc,
+                added_keys=added_keys,
             )
 
     if rescheduled_plan is None:
@@ -817,13 +1102,20 @@ def reschedule_after_downtime(
             total_lateness_delta=None,
             makespan_delta=None,
             setup_delta=None,
+            added_count=0,
+            cost_impact=None,
         )
 
-    violations = verify_schedule(dataset, rescheduled_plan, config_dt)
+    violations = verify_schedule(
+        working_dataset,
+        rescheduled_plan,
+        config_dt,
+        skip_calendar_keys=frozenset(skip_calendar_keys),
+    )
     if violations:
         raise RuntimeError("Rescheduled plan failed verification: " + "; ".join(violations))
 
-    rescheduled_kpi = compute_plan_kpis(dataset, rescheduled_plan, config_dt)
+    rescheduled_kpi = compute_plan_kpis(working_dataset, rescheduled_plan, config_dt)
     new_by_key = {(op.order_no, op.sequence_no): op for op in rescheduled_plan.operations}
 
     changes: list[OperationChange] = []
@@ -832,15 +1124,19 @@ def reschedule_after_downtime(
         new_op = new_by_key[key]
         if key in frozen_status:
             ch_status = frozen_status[key]
+            rem_minutes = remaining_by_key.get(key, 0)
         elif new_op.machine_code != orig_op.machine_code:
             ch_status = "reassigned"
+            rem_minutes = new_op.setup_minutes + new_op.processing_minutes
         elif (
             new_op.setup_start_minute != orig_op.setup_start_minute
             or new_op.end_minute != orig_op.end_minute
         ):
             ch_status = "shifted"
+            rem_minutes = new_op.setup_minutes + new_op.processing_minutes
         else:
             ch_status = "unchanged"
+            rem_minutes = new_op.setup_minutes + new_op.processing_minutes
 
         changes.append(
             OperationChange(
@@ -856,8 +1152,41 @@ def reschedule_after_downtime(
                 new_end_utc=new_op.end_utc,
                 start_shift_minutes=new_op.setup_start_minute - orig_op.setup_start_minute,
                 end_shift_minutes=new_op.end_minute - orig_op.end_minute,
+                remaining_minutes=rem_minutes,
             )
         )
+
+    for key in sorted(added_keys):
+        new_op = new_by_key[key]
+        changes.append(
+            OperationChange(
+                order_no=new_op.order_no,
+                sequence_no=new_op.sequence_no,
+                operation_code=new_op.operation_code,
+                status="added",
+                old_machine_code="",
+                new_machine_code=new_op.machine_code,
+                old_start_utc=new_op.setup_start_utc,
+                new_start_utc=new_op.setup_start_utc,
+                old_end_utc=new_op.end_utc,
+                new_end_utc=new_op.end_utc,
+                start_shift_minutes=0,
+                end_shift_minutes=0,
+                remaining_minutes=new_op.setup_minutes + new_op.processing_minutes,
+            )
+        )
+
+    reassigned_count = sum(1 for c in changes if c.status == "reassigned")
+    shifted_count = sum(1 for c in changes if c.status == "shifted")
+    added_count = sum(1 for c in changes if c.status == "added")
+    cost_impact = compute_reschedule_cost_impact(
+        original_kpi=original_kpi,
+        rescheduled_kpi=rescheduled_kpi,
+        reassigned_count=reassigned_count,
+        shifted_count=shifted_count,
+        added_count=added_count,
+        cost_rates=reschedule_config.cost_rates,
+    )
 
     return RescheduleResult(
         event_time_utc=event_utc,
@@ -872,15 +1201,13 @@ def reschedule_after_downtime(
         completed_count=sum(1 for c in changes if c.status == "completed"),
         in_progress_locked_count=sum(1 for c in changes if c.status == "in_progress_locked"),
         in_progress_paused_count=sum(1 for c in changes if c.status == "in_progress_paused"),
-        reassigned_count=sum(1 for c in changes if c.status == "reassigned"),
-        shifted_count=sum(1 for c in changes if c.status == "shifted"),
+        reassigned_count=reassigned_count,
+        shifted_count=shifted_count,
         unchanged_unstarted_count=sum(1 for c in changes if c.status == "unchanged"),
-        weighted_lateness_delta=(
-            rescheduled_kpi.weighted_lateness_minutes - original_kpi.weighted_lateness_minutes
-        ),
-        total_lateness_delta=(
-            rescheduled_kpi.total_lateness_minutes - original_kpi.total_lateness_minutes
-        ),
-        makespan_delta=rescheduled_kpi.makespan_minutes - original_kpi.makespan_minutes,
-        setup_delta=rescheduled_kpi.total_setup_minutes - original_kpi.total_setup_minutes,
+        weighted_lateness_delta=cost_impact.weighted_lateness_delta_minutes,
+        total_lateness_delta=cost_impact.total_lateness_delta_minutes,
+        makespan_delta=cost_impact.makespan_delta_minutes,
+        setup_delta=cost_impact.setup_delta_minutes,
+        added_count=added_count,
+        cost_impact=cost_impact,
     )
