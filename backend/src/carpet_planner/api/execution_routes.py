@@ -15,6 +15,7 @@ from carpet_planner.api.execution_schemas import (
     MeasuredKpiResponse,
     OperationVarianceResponse,
     OperatorWorklistResponse,
+    PauseAssignmentRequest,
     PlanVsActualReportResponse,
     RecordActualRequest,
     StartAssignmentRequest,
@@ -26,6 +27,7 @@ from carpet_planner.execution.service import (
     RecordedActualOutcome,
     build_plan_vs_actual_report,
     list_operator_worklist,
+    pause_assignment,
     record_assignment_actual,
     start_assignment,
 )
@@ -151,6 +153,35 @@ def start_worklist_assignment(
             principal=principal,
             assignment_id=assignment_id,
             started_at=payload.started_at if payload is not None else None,
+        )
+    except (AuthorizationError, NotFoundError, ConflictError, ExecutionValidationError) as exc:
+        _handle_domain_error(exc)
+    return _to_outcome_response(outcome)
+
+
+@router.post(
+    "/assignments/{assignment_id}/pause",
+    response_model=ExecutionActualResponse,
+)
+def pause_worklist_assignment(
+    assignment_id: uuid.UUID,
+    principal: CsrfProtectedPrincipal,
+    db: DbSession,
+    payload: PauseAssignmentRequest | None = None,
+) -> ExecutionActualResponse:
+    """Pause/stop a started assignment, closing its open actual segment for later resume."""
+    req = payload or PauseAssignmentRequest()
+    try:
+        outcome = pause_assignment(
+            db,
+            principal=principal,
+            assignment_id=assignment_id,
+            paused_at=req.paused_at,
+            good_quantity=req.good_quantity,
+            scrap_quantity=req.scrap_quantity,
+            downtime_minutes=req.downtime_minutes,
+            downtime_reason=req.downtime_reason,
+            energy_kwh=req.energy_kwh,
         )
     except (AuthorizationError, NotFoundError, ConflictError, ExecutionValidationError) as exc:
         _handle_domain_error(exc)

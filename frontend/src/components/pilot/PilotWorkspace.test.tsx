@@ -7,6 +7,7 @@ import type {
   LoginResponseDto,
   MachineEventDto,
   MachineFreshnessDto,
+  MlModelVersionDto,
   OpsMetricsDto,
   OptimizationRunDto,
   OrderDto,
@@ -317,7 +318,7 @@ describe("PilotWorkspace", () => {
     });
   });
 
-  it("renders shop-floor worklist and honest Plan-vs-Actual KPI report on execution tab", async () => {
+  it("renders shop-floor worklist, start/pause/resume/complete flow, and honest Plan-vs-Actual KPI report on execution tab", async () => {
     const activePlan: PlanDto = {
       id: "plan-active-9",
       site_id: SITE_A1.id,
@@ -336,8 +337,41 @@ describe("PilotWorkspace", () => {
       created_at: "2026-12-14T15:00:00Z",
     };
 
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    let worklistItem = {
+      assignment_id: "asgn-1",
+      plan_id: activePlan.id,
+      order_id: "ord-1",
+      order_no: "ORD-PILOT-1",
+      order_line_id: "line-1",
+      product_code: "CARP-01",
+      operation_code: "WEAVE",
+      operation_name: "Dokuma",
+      sequence_no: 1,
+      machine_id: "m-1",
+      machine_code: "L01",
+      machine_name: "Tezgah 1",
+      assigned_quantity: "100.0000",
+      starts_at: "2026-12-15T06:00:00Z",
+      ends_at: "2026-12-15T08:00:00Z",
+      setup_minutes: 10,
+      status: "planned",
+      requested_due_at: "2026-12-15T14:00:00Z",
+      actual_started_at: null as string | null,
+      actual_ended_at: null as string | null,
+      good_quantity: "0",
+      scrap_quantity: "0",
+      downtime_minutes: 0,
+      energy_kwh: null as string | null,
+    };
+
+    const actionCalls: Array<{ url: string; csrf?: string; body?: Record<string, unknown> }> = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
+      const headers = (init?.headers as Record<string, string> | undefined) ?? {};
+      const parsedBody =
+        typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+
       if (url.endsWith("/api/v1/me")) {
         return makeJsonResponse({
           user: {
@@ -367,34 +401,81 @@ describe("PilotWorkspace", () => {
           active_plan_id: activePlan.id,
           active_plan_name: activePlan.plan_name,
           active_plan_version: 2,
-          items: [
-            {
-              assignment_id: "asgn-1",
-              plan_id: activePlan.id,
-              order_id: "ord-1",
-              order_no: "ORD-PILOT-1",
-              order_line_id: "line-1",
-              product_code: "CARP-01",
-              operation_code: "WEAVE",
-              operation_name: "Dokuma",
-              sequence_no: 1,
-              machine_id: "m-1",
-              machine_code: "L01",
-              machine_name: "Tezgah 1",
-              assigned_quantity: "100.0000",
-              starts_at: "2026-12-15T06:00:00Z",
-              ends_at: "2026-12-15T08:00:00Z",
-              setup_minutes: 10,
-              status: "planned",
-              requested_due_at: "2026-12-15T14:00:00Z",
-              actual_started_at: null,
-              actual_ended_at: null,
-              good_quantity: "0",
-              scrap_quantity: "0",
-              downtime_minutes: 0,
-              energy_kwh: null,
-            },
-          ],
+          items: [worklistItem],
+        });
+      }
+      if (url.endsWith("/api/v1/execution/assignments/asgn-1/start") && init?.method === "POST") {
+        actionCalls.push({ url, csrf: headers["X-CSRF-Token"], body: parsedBody });
+        worklistItem = {
+          ...worklistItem,
+          status: "started",
+          actual_started_at: worklistItem.actual_started_at ?? "2026-12-15T06:05:00Z",
+        };
+        return makeJsonResponse({
+          actual_id: "act-1",
+          assignment_id: "asgn-1",
+          plan_id: activePlan.id,
+          assignment_status: "started",
+          order_line_id: "line-1",
+          order_line_completed_quantity: "0",
+          started_at: worklistItem.actual_started_at,
+          ended_at: null,
+          good_quantity: "0",
+          scrap_quantity: "0",
+          downtime_minutes: 0,
+          downtime_reason: null,
+          energy_kwh: null,
+        });
+      }
+      if (url.endsWith("/api/v1/execution/assignments/asgn-1/pause") && init?.method === "POST") {
+        actionCalls.push({ url, csrf: headers["X-CSRF-Token"], body: parsedBody });
+        worklistItem = {
+          ...worklistItem,
+          status: "released",
+          downtime_minutes: Number(parsedBody?.downtime_minutes ?? 0),
+        };
+        return makeJsonResponse({
+          actual_id: "act-1",
+          assignment_id: "asgn-1",
+          plan_id: activePlan.id,
+          assignment_status: "released",
+          order_line_id: "line-1",
+          order_line_completed_quantity: "0",
+          started_at: worklistItem.actual_started_at,
+          ended_at: "2026-12-15T06:45:00Z",
+          good_quantity: "0",
+          scrap_quantity: "0",
+          downtime_minutes: Number(parsedBody?.downtime_minutes ?? 0),
+          downtime_reason: (parsedBody?.downtime_reason as string | null) ?? null,
+          energy_kwh: null,
+        });
+      }
+      if (
+        url.endsWith("/api/v1/execution/assignments/asgn-1/record-actual") &&
+        init?.method === "POST"
+      ) {
+        actionCalls.push({ url, csrf: headers["X-CSRF-Token"], body: parsedBody });
+        worklistItem = {
+          ...worklistItem,
+          status: "completed",
+          actual_ended_at: "2026-12-15T08:10:00Z",
+          good_quantity: "95",
+          scrap_quantity: "5",
+        };
+        return makeJsonResponse({
+          actual_id: "act-2",
+          assignment_id: "asgn-1",
+          plan_id: activePlan.id,
+          assignment_status: "completed",
+          order_line_id: "line-1",
+          order_line_completed_quantity: "95",
+          started_at: worklistItem.actual_started_at,
+          ended_at: worklistItem.actual_ended_at,
+          good_quantity: "95",
+          scrap_quantity: "5",
+          downtime_minutes: 0,
+          downtime_reason: null,
+          energy_kwh: null,
         });
       }
       if (url.includes(`/api/v1/execution/plans/${activePlan.id}/kpi-report`)) {
@@ -458,7 +539,32 @@ describe("PilotWorkspace", () => {
             total_downtime_minutes: 10,
             warnings: ["Energy telemetry missing."],
           },
-          operations: [],
+          operations: [
+            {
+              assignment_id: "asgn-1",
+              order_no: "ORD-PILOT-1",
+              product_code: "CARP-01",
+              operation_code: "WEAVE",
+              sequence_no: 1,
+              machine_code: "L01",
+              assignment_status: "completed",
+              planned_start_utc: "2026-12-15T06:00:00Z",
+              planned_end_utc: "2026-12-15T08:00:00Z",
+              actual_start_utc: "2026-12-15T06:05:00Z",
+              actual_end_utc: "2026-12-15T08:10:00Z",
+              start_delay_minutes: 5,
+              end_delay_minutes: 10,
+              planned_duration_minutes: 120,
+              actual_duration_minutes: 125,
+              planned_quantity: 100,
+              good_quantity: 95,
+              scrap_quantity: 5,
+              downtime_minutes: 10,
+              energy_kwh: null,
+              adherent: true,
+              has_actual: true,
+            },
+          ],
         });
       }
       return makeJsonResponse({ detail: "Unexpected" }, 500);
@@ -473,13 +579,62 @@ describe("PilotWorkspace", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Saha & Gerçekleşen KPI" }));
 
     await waitFor(() => {
-      expect(screen.getByText("ORD-PILOT-1")).toBeInTheDocument();
+      expect(screen.getAllByText("ORD-PILOT-1").length).toBeGreaterThanOrEqual(2);
       expect(screen.getByText("%75.0")).toBeInTheDocument();
       expect(screen.getByText("%5.0")).toBeInTheDocument();
+      expect(screen.getByText("120 dk / 130 dk")).toBeInTheDocument();
+      expect(screen.getByText(/Rapor Zaman Aralığı:/)).toBeInTheDocument();
+      expect(screen.getByLabelText("Veri Kalite Kontrol Raporu")).toBeInTheDocument();
+      expect(screen.getByText("+5 dk / +10 dk")).toBeInTheDocument();
+      expect(screen.getByText("Uyumlu")).toBeInTheDocument();
       expect(screen.getAllByText("Ölçüm yok").length).toBeGreaterThanOrEqual(1);
     });
-    expect(screen.getByRole("button", { name: "Başlat" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Gerçekleşme Kaydet" })).toBeInTheDocument();
+
+    // 1. Start operation
+    fireEvent.click(screen.getByRole("button", { name: "Başlat" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Durdur" })).toBeInTheDocument();
+    });
+
+    // 2. Pause operation with downtime + reason
+    fireEvent.click(screen.getByRole("button", { name: "Durdur" }));
+    fireEvent.change(screen.getByLabelText("Durdurma Duruş (dk)"), { target: { value: "10" } });
+    fireEvent.change(screen.getByLabelText("Durdurma Duruş Nedeni"), {
+      target: { value: "İplik kopması" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Durdurmayı Kaydet" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Devam Et" })).toBeInTheDocument();
+    });
+
+    // 3. Resume and record completion actual
+    fireEvent.click(screen.getByRole("button", { name: "Devam Et" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Durdur" })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Gerçekleşme Kaydet" }));
+    fireEvent.click(screen.getByRole("button", { name: "Kaydet" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/ORD-PILOT-1 \(WEAVE\) gerçekleşmesi kaydedildi\./),
+      ).toBeInTheDocument();
+    });
+
+    expect(
+      actionCalls.some(
+        (c) =>
+          c.url.endsWith("/pause") &&
+          c.csrf === "csrf-op-1" &&
+          c.body?.downtime_minutes === 10 &&
+          c.body?.downtime_reason === "İplik kopması",
+      ),
+    ).toBe(true);
+    expect(
+      actionCalls.some((c) => c.url.endsWith("/record-actual") && c.csrf === "csrf-op-1"),
+    ).toBe(true);
   });
 
   it("displays site inventory balances, shortages, and posts receipt on Stok & BOM tab", async () => {
@@ -633,7 +788,27 @@ describe("PilotWorkspace", () => {
     };
 
     let events: Array<Record<string, unknown>> = [];
+    let operationalEvents: Array<Record<string, unknown>> = [];
+    let historyItems: Array<Record<string, unknown>> = [];
     let postedCsrf: string | undefined;
+
+    const draftRescheduledPlan: PlanDto = {
+      id: "plan-draft-2",
+      site_id: SITE_A1.id,
+      plan_name: "Ana Plan (Reschedule)",
+      version_no: 1,
+      horizon_start: "2026-12-14T06:00:00Z",
+      horizon_end: "2026-12-17T06:00:00Z",
+      status: "draft",
+      row_version: 1,
+      objective_config: { deviation_weight: 10 },
+      solver_status: "OPTIMAL",
+      objective_value: null,
+      created_by: "u-planner",
+      approved_by: null,
+      approved_at: null,
+      created_at: "2026-12-14T08:31:00Z",
+    };
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -656,8 +831,30 @@ describe("PilotWorkspace", () => {
       if (url.endsWith("/api/v1/sites")) {
         return makeJsonResponse([SITE_A1]);
       }
+      if (url.includes("/api/v1/plans") && url.includes("/schedule")) {
+        return makeJsonResponse({
+          plan: draftRescheduledPlan,
+          site_timezone: SITE_A1.timezone,
+          kpis: {
+            assignment_count: 1,
+            order_count: 1,
+            machine_count: 1,
+            late_orders_count: 0,
+            total_tardiness_minutes: 0,
+            total_setup_minutes: 10,
+            total_processing_minutes: 110,
+            makespan_minutes: 230,
+          },
+          machines: [],
+          assignments: [],
+          constraints_applied: [],
+          assumptions_and_warnings: [],
+        });
+      }
       if (url.includes("/api/v1/plans")) {
-        return makeJsonResponse([activePlan]);
+        return makeJsonResponse(
+          historyItems.length > 0 ? [activePlan, draftRescheduledPlan] : [activePlan],
+        );
       }
       if (url.includes("/api/v1/optimization-runs")) {
         return makeJsonResponse([]);
@@ -675,6 +872,65 @@ describe("PilotWorkspace", () => {
             is_active: true,
           },
         ]);
+      }
+      if (url.includes("/api/v1/rescheduling/sites/") && url.endsWith("/triggers")) {
+        return makeJsonResponse({
+          site_id: SITE_A1.id,
+          active_plan_id: activePlan.id,
+          as_of_utc: "2026-12-14T08:30:00Z",
+          reschedule_recommended: events.length > 0,
+          highest_severity: events.length > 0 ? "critical" : null,
+          triggers:
+            events.length > 0
+              ? [
+                  {
+                    trigger_type: "breakdown",
+                    severity: "critical",
+                    title: "L01 breakdown aktif planla çakışıyor",
+                    detail: "Etkilenen siparişler: ORD-RS-2",
+                    recommended_event_time_utc: "2026-12-14T08:30:00Z",
+                    entity_id: "ev-1",
+                    machine_code: "L01",
+                    order_no: "ORD-RS-2",
+                  },
+                ]
+              : [],
+        });
+      }
+      if (
+        url.includes("/api/v1/rescheduling/sites/") &&
+        url.endsWith("/operational-events") &&
+        init?.method === "POST"
+      ) {
+        postedCsrf = headers["X-CSRF-Token"];
+        const opEv = {
+          id: "op-ev-1",
+          company_id: "comp-a",
+          site_id: SITE_A1.id,
+          machine_id: null,
+          machine_code: null,
+          order_id: null,
+          order_no: null,
+          base_plan_id: null,
+          draft_plan_id: null,
+          event_type: "shift_change",
+          severity: "high",
+          status: "open",
+          occurred_at: "2026-12-14T08:30:00Z",
+          ends_at: null,
+          summary: "Gece vardiyası değişikliği",
+          details: {},
+          created_by: "u-planner",
+          created_at: "2026-12-14T08:25:00Z",
+        };
+        operationalEvents = [opEv];
+        return makeJsonResponse(opEv, 201);
+      }
+      if (url.includes("/api/v1/rescheduling/sites/") && url.endsWith("/operational-events")) {
+        return makeJsonResponse(operationalEvents);
+      }
+      if (url.includes("/api/v1/rescheduling/sites/") && url.endsWith("/history")) {
+        return makeJsonResponse(historyItems);
       }
       if (url.includes("/api/v1/rescheduling/sites/") && url.endsWith("/events") && init?.method === "POST") {
         postedCsrf = headers["X-CSRF-Token"];
@@ -697,6 +953,36 @@ describe("PilotWorkspace", () => {
       }
       if (url.includes("/api/v1/rescheduling/sites/") && url.endsWith("/reschedule") && init?.method === "POST") {
         postedCsrf = headers["X-CSRF-Token"];
+        operationalEvents = operationalEvents.map((ev) => ({
+          ...ev,
+          status: "rescheduled",
+          draft_plan_id: "plan-draft-2",
+        }));
+        historyItems = [
+          {
+            run_id: "run-rs-1",
+            created_at: "2026-12-14T08:31:00Z",
+            requested_by: "u-planner",
+            requested_by_name: "Ahmet Planlamacı",
+            solver_status: "optimal",
+            solve_time_seconds: 0.42,
+            event_time_utc: "2026-12-14T08:30:00Z",
+            base_plan_id: activePlan.id,
+            draft_plan_id: "plan-draft-2",
+            draft_plan_name: "Ana Plan (Reschedule)",
+            draft_plan_version: 1,
+            draft_plan_status: "draft",
+            draft_approved_by_name: null,
+            draft_approved_at: null,
+            include_urgent_orders: false,
+            trigger_event_ids: ["op-ev-1"],
+            deviation_weight: 10,
+            makespan_delta: 30,
+            total_lateness_delta: 0,
+            setup_delta: 0,
+            cost_impact_summary: null,
+          },
+        ];
         return makeJsonResponse(
           {
             run_id: "run-rs-1",
@@ -715,6 +1001,7 @@ describe("PilotWorkspace", () => {
             reassigned_count: 1,
             shifted_count: 0,
             unchanged_unstarted_count: 0,
+            added_count: 0,
             weighted_lateness_delta: 0,
             total_lateness_delta: 0,
             makespan_delta: 30,
@@ -733,6 +1020,23 @@ describe("PilotWorkspace", () => {
               weighted_lateness_minutes: 0,
               late_orders: 0,
             },
+            cost_impact: {
+              late_orders_delta: 0,
+              total_lateness_delta_minutes: 0,
+              weighted_lateness_delta_minutes: 0,
+              setup_delta_minutes: 0,
+              makespan_delta_minutes: 30,
+              reassigned_operations_count: 1,
+              shifted_operations_count: 0,
+              added_operations_count: 0,
+              currency: "TRY",
+              lateness_cost_delta: 0,
+              setup_cost_delta: 0,
+              reassignment_cost: 250,
+              total_estimated_cost_delta: 250,
+              cost_basis_note: "Kullanıcı birim oranlarıyla hesaplandı (makine değişimi).",
+            },
+            resolved_event_ids: ["op-ev-1"],
             changes: [
               {
                 order_no: "ORD-RS-2#L1",
@@ -747,6 +1051,7 @@ describe("PilotWorkspace", () => {
                 new_end_utc: "2026-12-14T11:30:00Z",
                 start_shift_minutes: 30,
                 end_shift_minutes: 30,
+                remaining_minutes: 120,
               },
             ],
           },
@@ -766,18 +1071,45 @@ describe("PilotWorkspace", () => {
 
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Duruş / Arıza Kaydet" })).toBeInTheDocument();
+      expect(screen.getByText(/Aktif Plan Güncel/)).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Duruş / Arıza Kaydet" }));
     await waitFor(() => {
       expect(screen.getByText(/L01 için breakdown olayı kaydedildi/)).toBeInTheDocument();
+      expect(screen.getByText(/Yeniden Planlama Öneriliyor/)).toBeInTheDocument();
+      expect(screen.getByText(/L01 breakdown aktif planla çakışıyor/)).toBeInTheDocument();
     });
     expect(postedCsrf).toBe("csrf-rs-11");
 
+    fireEvent.click(screen.getByRole("button", { name: "Olay Zamanını Uygula" }));
+
+    fireEvent.change(screen.getByLabelText("Operasyonel Olay Özeti"), {
+      target: { value: "Gece vardiyası değişikliği" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Operasyonel Olay Kaydet" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Operasyonel olay kaydedildi/)).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText("Makine Değişim Maliyeti"), {
+      target: { value: "250" },
+    });
     fireEvent.click(screen.getByRole("button", { name: "Kalan İşleri Yeniden Planla" }));
     await waitFor(() => {
       expect(screen.getByText(/Ana Plan \(Reschedule\) v1.*Aktif plan değişmedi/)).toBeInTheDocument();
       expect(screen.getByText("L01 -> L02")).toBeInTheDocument();
+      expect(screen.getByText("120 dk")).toBeInTheDocument();
+      expect(screen.getByText(/\+250\.00 TRY/)).toBeInTheDocument();
+      expect(screen.getByText(/Ana Plan \(Reschedule\) v1 \[draft\]/)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Taslağı Plan Panosunda Karşılaştır/ }));
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "Planlar ve Onay" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
     });
   });
 
@@ -1098,7 +1430,7 @@ describe("PilotWorkspace", () => {
     expect(postedRunBodies[0]?.objective_config).toEqual({ objective_mode: "makespan_first" });
   });
 
-  it("renders Phase 7 ML readiness, drift, dropdown options, and predicts duration with CSRF", async () => {
+  it("renders Phase 7 ML readiness, drift, model registry lifecycle, and predicts duration with CSRF", async () => {
     const evalPayload: DurationModelEvaluationDto = {
       model_version: "ridge_v1",
       ready: true,
@@ -1111,6 +1443,8 @@ describe("PilotWorkspace", () => {
         missing_timestamp_count: 1,
         invalid_duration_count: 1,
         missing_rate_count: 0,
+        missing_pattern_count: 2,
+        missing_width_count: 1,
         distinct_machines: 2,
         distinct_products: 3,
         span_days: 24.5,
@@ -1140,7 +1474,11 @@ describe("PilotWorkspace", () => {
         recent_mae_minutes: 14.8,
         mae_ratio: 0.99,
         mean_bias_minutes: 0.8,
+        evaluation_window: "holdout_test",
       },
+      feature_names: ["standard_baseline_minutes", "width_mm", "pattern:KLASIK", "shift:Gunduz"],
+      active_model_id: null,
+      active_model_version: null,
     };
 
     const optionsPayload: SiteMlPredictionOptionsDto = {
@@ -1165,11 +1503,12 @@ describe("PilotWorkspace", () => {
       upper_minutes: 165.0,
       standard_baseline_minutes: 135.0,
       fallback_reason: null,
-      model_version: "ridge_v1",
+      model_version: "ridge-v1",
       recommended_mode: "ml_duration_model",
     };
 
-    let predictCsrf = "";
+    let modelsList: MlModelVersionDto[] = [];
+    const csrfActions: Array<{ path: string; csrf: string }> = [];
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -1198,16 +1537,74 @@ describe("PilotWorkspace", () => {
         return makeJsonResponse([]);
       }
       if (url.includes(`/api/v1/ml/sites/${SITE_A1.id}/duration-readiness`)) {
-        return makeJsonResponse(evalPayload);
+        const active = modelsList.find((m) => m.status === "active") ?? null;
+        return makeJsonResponse({
+          ...evalPayload,
+          active_model_id: active?.id ?? null,
+          active_model_version: active?.version_tag ?? null,
+        });
       }
       if (url.endsWith(`/api/v1/ml/sites/${SITE_A1.id}/prediction-options`)) {
         return makeJsonResponse(optionsPayload);
+      }
+      if (url.endsWith(`/api/v1/ml/sites/${SITE_A1.id}/models`) && (!init?.method || init.method === "GET")) {
+        return makeJsonResponse(modelsList);
+      }
+      if (
+        url.endsWith(`/api/v1/ml/sites/${SITE_A1.id}/models/train`) &&
+        init?.method === "POST"
+      ) {
+        csrfActions.push({ path: "train", csrf: headers["X-CSRF-Token"] ?? "" });
+        const trained: MlModelVersionDto = {
+          id: "ml-mod-1",
+          site_id: SITE_A1.id,
+          model_type: "duration_estimator",
+          algorithm: "ridge",
+          version_no: 1,
+          version_tag: "ridge-v1",
+          status: "candidate",
+          model_beats_baseline: true,
+          feature_names: evalPayload.feature_names ?? [],
+          train_count: 24,
+          validation_count: 7,
+          test_count: 7,
+          baseline_test_metrics: evalPayload.baseline_test_metrics,
+          ml_test_metrics: evalPayload.ml_test_metrics,
+          mae_improvement_ratio: 0.5,
+          uncertainty_half_width_minutes: 19.5,
+          validation_mae_minutes: 15.0,
+          drift: evalPayload.drift,
+          trained_by: "u-planner",
+          trained_by_name: "Ayşe Planlamacı",
+          trained_at: "2026-12-17T10:00:00Z",
+          promoted_by: null,
+          promoted_by_name: null,
+          promoted_at: null,
+        };
+        modelsList = [trained];
+        return makeJsonResponse(trained, 201);
+      }
+      if (
+        url.endsWith(`/api/v1/ml/sites/${SITE_A1.id}/models/ml-mod-1/promote`) &&
+        init?.method === "POST"
+      ) {
+        csrfActions.push({ path: "promote", csrf: headers["X-CSRF-Token"] ?? "" });
+        modelsList = [{ ...modelsList[0], status: "active", promoted_at: "2026-12-17T10:05:00Z" }];
+        return makeJsonResponse(modelsList[0]);
+      }
+      if (
+        url.endsWith(`/api/v1/ml/sites/${SITE_A1.id}/models/ml-mod-1/archive`) &&
+        init?.method === "POST"
+      ) {
+        csrfActions.push({ path: "archive", csrf: headers["X-CSRF-Token"] ?? "" });
+        modelsList = [{ ...modelsList[0], status: "archived" }];
+        return makeJsonResponse(modelsList[0]);
       }
       if (
         url.endsWith(`/api/v1/ml/sites/${SITE_A1.id}/predict-duration`) &&
         init?.method === "POST"
       ) {
-        predictCsrf = headers["X-CSRF-Token"] ?? "";
+        csrfActions.push({ path: "predict", csrf: headers["X-CSRF-Token"] ?? "" });
         return makeJsonResponse(predPayload);
       }
       return makeJsonResponse({ detail: "Unexpected" }, 500);
@@ -1225,7 +1622,23 @@ describe("PilotWorkspace", () => {
       expect(screen.getByText("ML Süre Modeli Aktif")).toBeInTheDocument();
       expect(screen.getByText("Sağlıklı (Healthy)")).toBeInTheDocument();
       expect(screen.getByText(/38 \/ 40 kayıt/)).toBeInTheDocument();
-      expect(screen.getByText(/Eşleşen kapasite oranı:/)).toBeInTheDocument();
+      expect(screen.getByText(/Eksik desen: 2/)).toBeInTheDocument();
+      expect(screen.getByText(/pattern:KLASIK/)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Yeni Model Eğit ve Kaydet" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Aktif Et" })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Aktif Et" }));
+    await waitFor(() => {
+      expect(screen.getByText("Aktif Kayıtlı Model (ridge-v1)")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Arşivle" }));
+    await waitFor(() => {
+      expect(screen.getByText("archived")).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Süre Tahmini Hesapla" }));
@@ -1234,7 +1647,234 @@ describe("PilotWorkspace", () => {
       expect(screen.getByLabelText("Süre Tahmin Sonucu")).toBeInTheDocument();
       expect(screen.getByText(/145\.50 dk/)).toBeInTheDocument();
     });
-    expect(predictCsrf).toBe("csrf-ml-tok");
+    expect(csrfActions).toEqual([
+      { path: "train", csrf: "csrf-ml-tok" },
+      { path: "promote", csrf: "csrf-ml-tok" },
+      { path: "archive", csrf: "csrf-ml-tok" },
+      { path: "predict", csrf: "csrf-ml-tok" },
+    ]);
+  });
+
+  it("submits duration_source=ml_if_available and displays ML error/uncertainty summary on Planning Screen", async () => {
+    const mlSchedulePayload: PlanScheduleDto = {
+      plan: {
+        id: "plan-ml-1",
+        site_id: SITE_A1.id,
+        plan_name: "ML Destekli Plan",
+        version_no: 1,
+        horizon_start: "2026-12-14T05:00:00Z",
+        horizon_end: "2026-12-21T05:00:00Z",
+        status: "draft",
+        row_version: 1,
+        objective_config: {},
+        solver_status: "OPTIMAL",
+        objective_value: "120",
+        created_by: "u-planner",
+        approved_by: null,
+        approved_at: null,
+        created_at: "2026-12-14T04:00:00Z",
+      },
+      site_timezone: "Europe/Istanbul",
+      kpis: {
+        assignment_count: 1,
+        order_count: 1,
+        machine_count: 1,
+        late_orders_count: 0,
+        total_tardiness_minutes: 0,
+        total_setup_minutes: 10,
+        total_processing_minutes: 130,
+        makespan_minutes: 140,
+      },
+      machines: [
+        {
+          machine_id: "m-l01",
+          machine_code: "L01",
+          machine_name: "Dokuma 1",
+          machine_type: "loom",
+          machine_group_code: "DOKUMA",
+          assignment_count: 1,
+          total_processing_minutes: 130,
+          total_setup_minutes: 10,
+        },
+      ],
+      assignments: [
+        {
+          id: "asgn-ml-1",
+          plan_id: "plan-ml-1",
+          order_id: "ord-1",
+          order_no: "SIP-ML-1",
+          customer_name: "Pilot Halı",
+          order_priority: 1,
+          requested_due_at: "2026-12-15T12:00:00Z",
+          order_line_id: "line-1",
+          line_no: 1,
+          product_id: "prod-1",
+          product_code: "HALI-ML",
+          product_name: "Klasik Halı",
+          product_operation_id: "po-1",
+          sequence_no: 1,
+          operation_code: "WEAVE",
+          operation_name: "Dokuma",
+          machine_id: "m-l01",
+          machine_code: "L01",
+          machine_name: "Dokuma 1",
+          machine_type: "loom",
+          machine_group_code: "DOKUMA",
+          assigned_quantity: "100",
+          starts_at: "2026-12-14T05:00:00Z",
+          ends_at: "2026-12-14T07:20:00Z",
+          duration_minutes: 140,
+          setup_minutes: 10,
+          tardiness_minutes: 0,
+          is_late: false,
+          status: "planned",
+          standard_duration_minutes: 100,
+          predicted_duration_minutes: 130,
+          uncertainty_half_width_minutes: 14.5,
+        },
+      ],
+      constraints_applied: ["NoOverlap korundu"],
+      assumptions_and_warnings: ["ML modeli kullanıldı"],
+      ml_prediction_summary: {
+        requested_mode: "ml_if_available",
+        effective_mode: "ml_duration_model",
+        model_version_id: "ml-mod-1",
+        model_version_tag: "ridge-v2",
+        baseline_mae_minutes: 28.0,
+        ml_mae_minutes: 11.5,
+        ml_rmse_minutes: 14.2,
+        mae_improvement_ratio: 0.589,
+        uncertainty_half_width_minutes: 14.5,
+        drift_status: "healthy",
+        drift_mae_ratio: 0.95,
+        fallback_reason: null,
+      },
+    };
+
+    const postedBodies: Array<Record<string, unknown>> = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/v1/me")) {
+        return makeJsonResponse({
+          user: {
+            user_id: "u-planner",
+            company_id: "comp-a",
+            email: "planner@a.example",
+            full_name: "Ayşe Planlamacı",
+            role: "planner",
+            site_ids: [SITE_A1.id],
+            permissions: ["sites:read", "plans:read", "plans:create"],
+          },
+          csrf_token: "csrf-opt-ml",
+        });
+      }
+      if (url.endsWith("/api/v1/sites")) {
+        return makeJsonResponse([SITE_A1]);
+      }
+      if (url.endsWith(`/api/v1/plans?site_id=${encodeURIComponent(SITE_A1.id)}`)) {
+        return makeJsonResponse([mlSchedulePayload.plan]);
+      }
+      if (url.endsWith("/api/v1/plans/plan-ml-1/schedule")) {
+        return makeJsonResponse(mlSchedulePayload);
+      }
+      if (url.includes("/api/v1/optimization-runs") && (!init?.method || init.method === "GET")) {
+        return makeJsonResponse([]);
+      }
+      if (url.endsWith(`/api/v1/ml/sites/${SITE_A1.id}/models`)) {
+        return makeJsonResponse([
+          {
+            id: "ml-mod-1",
+            site_id: SITE_A1.id,
+            model_type: "duration_estimator",
+            algorithm: "ridge",
+            version_no: 2,
+            version_tag: "ridge-v2",
+            status: "active",
+            model_beats_baseline: true,
+            feature_names: ["quantity"],
+            train_count: 20,
+            validation_count: 7,
+            test_count: 8,
+            baseline_test_metrics: { sample_count: 8, mae_minutes: 28, rmse_minutes: 32, bias_minutes: 0 },
+            ml_test_metrics: { sample_count: 8, mae_minutes: 11.5, rmse_minutes: 14.2, bias_minutes: 0 },
+            mae_improvement_ratio: 0.589,
+            uncertainty_half_width_minutes: 14.5,
+            validation_mae_minutes: 11.0,
+            drift: {
+              status: "healthy",
+              recent_sample_count: 8,
+              validation_mae_minutes: 11.0,
+              recent_mae_minutes: 10.5,
+              mae_ratio: 0.95,
+              mean_bias_minutes: 0.2,
+              evaluation_window: "post_training",
+            },
+            trained_by: "u-planner",
+            trained_by_name: "Ayşe",
+            trained_at: "2026-12-14T03:00:00Z",
+            promoted_by: "u-planner",
+            promoted_by_name: "Ayşe",
+            promoted_at: "2026-12-14T03:05:00Z",
+          },
+        ]);
+      }
+      if (url.endsWith("/api/v1/optimization-runs") && init?.method === "POST") {
+        postedBodies.push(JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>);
+        return makeJsonResponse({
+          id: "run-ml-99",
+          plan_id: null,
+          site_id: SITE_A1.id,
+          requested_by: "u-planner",
+          solver_name: "ortools-cpsat",
+          solver_version: "9.11",
+          model_version: "ridge-v2",
+          random_seed: null,
+          input_snapshot: {},
+          parameters: { plan_name: "ML Destekli Plan" },
+          status: "queued",
+          runtime_seconds: null,
+          objective_value: null,
+          lower_bound: null,
+          gap_percent: null,
+          infeasibility_report: null,
+          created_at: "2026-12-14T04:10:00Z",
+          completed_at: null,
+        });
+      }
+      return makeJsonResponse({ detail: "Unexpected" }, 500);
+    });
+
+    render(<PilotWorkspace />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Gantt & Detay" })).toBeInTheDocument();
+    });
+
+    // Planning screen displays prediction error & conformal uncertainty
+    fireEvent.click(screen.getByRole("button", { name: "Gantt & Detay" }));
+    await waitFor(() => {
+      expect(screen.getByLabelText("Tahmin Doğruluğu ve Belirsizlik Özeti")).toBeInTheDocument();
+      expect(screen.getByText(/ML Süre Modeli \(ridge-v2\)/)).toBeInTheDocument();
+      expect(screen.getByText(/11\.50 dk/)).toBeInTheDocument();
+      expect(screen.getByText(/±14\.50 dk \/ operasyon/)).toBeInTheDocument();
+      expect(screen.getByText(/130 dk \[116, 145\] dk \(Standart: 100 dk\)/)).toBeInTheDocument();
+    });
+
+    // Optimization panel sends duration_source = ml_if_available
+    fireEvent.click(screen.getByRole("tab", { name: "Optimizasyon Çalıştır" }));
+    fireEvent.change(screen.getByLabelText("Süre Tahmin Kaynağı"), {
+      target: { value: "ml_if_available" },
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/Aktif ML Modeli:/)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Optimizasyonu Başlat" }));
+    await waitFor(() => {
+      expect(postedBodies).toHaveLength(1);
+    });
+    expect(postedBodies[0]?.duration_source).toBe("ml_if_available");
   });
 
   it("renders Phase 8 read-only OT telemetry, ERP reconciliation, and enforces RBAC on telemetry ingest", async () => {
@@ -1266,11 +1906,17 @@ describe("PilotWorkspace", () => {
     ];
     const ingestPayload: TelemetryBatchIngestDto = {
       site_id: SITE_A1.id,
-      received_count: 1,
+      received_count: 2,
       accepted_count: 1,
       duplicate_count: 0,
-      rejected_count: 0,
-      rejected: [],
+      rejected_count: 1,
+      rejected: [
+        {
+          index: 1,
+          machine_code: "L99",
+          reasons: ["unit is required for measurement event_type 'speed_reading'."],
+        },
+      ],
     };
     const reconcilePayload: ReconciliationReportDto = {
       domain: "orders",
@@ -1294,6 +1940,7 @@ describe("PilotWorkspace", () => {
 
     let plannerMode = true;
     let ingestCsrf = "";
+    let ingestGatewaySent: string | null = null;
     let reconcileCsrf = "";
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -1329,6 +1976,10 @@ describe("PilotWorkspace", () => {
       }
       if (url.endsWith(`/api/v1/integrations/sites/${SITE_A1.id}/telemetry/batch`)) {
         ingestCsrf = headers["X-CSRF-Token"] ?? "";
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          events?: Array<{ gateway_id?: string | null }>;
+        };
+        ingestGatewaySent = body.events?.[0]?.gateway_id ?? null;
         return makeJsonResponse(ingestPayload, 201);
       }
       if (url.endsWith(`/api/v1/integrations/sites/${SITE_A1.id}/reconcile/orders`)) {
@@ -1348,16 +1999,31 @@ describe("PilotWorkspace", () => {
 
     await waitFor(() => {
       expect(screen.getByText(/Salt Okunur OT\/ERP Entegrasyonu/)).toBeInTheDocument();
+      expect(screen.getByText("ot/v1/{site_code}/{machine_code}/{event_type}")).toBeInTheDocument();
+      expect(screen.getByLabelText("Telemetri Sağlık Özeti")).toBeInTheDocument();
       expect(screen.getByText("Güncel (Fresh)")).toBeInTheDocument();
       const eventsTable = screen.getByLabelText("Telemetri Olayları Tablosu");
       expect(within(eventsTable).getByText("speed_reading")).toBeInTheDocument();
     });
 
+    const sourceSelect = screen.getByLabelText("Telemetri Kaynağı");
+    expect(within(sourceSelect).getByRole("option", { name: "opc_ua_gateway" })).toBeInTheDocument();
+    expect(within(sourceSelect).getByRole("option", { name: "mqtt_gateway" })).toBeInTheDocument();
+    fireEvent.change(sourceSelect, { target: { value: "opc_ua_gateway" } });
+    fireEvent.change(screen.getByLabelText("Telemetri Gateway Kimliği"), {
+      target: { value: "gw-edge-01" },
+    });
+
     fireEvent.click(screen.getByRole("button", { name: "Telemetri Okuması Gönder" }));
     await waitFor(() => {
       expect(screen.getByText(/Kabul edilen: 1/)).toBeInTheDocument();
+      const rejectedList = screen.getByLabelText("Reddedilen Telemetri Detayları");
+      expect(
+        within(rejectedList).getByText(/unit is required for measurement event_type 'speed_reading'/),
+      ).toBeInTheDocument();
     });
     expect(ingestCsrf).toBe("csrf-int-tok");
+    expect(ingestGatewaySent).toBe("gw-edge-01");
 
     fireEvent.click(screen.getByRole("button", { name: "Örnek Şablon Doldur" }));
     fireEvent.click(screen.getByRole("button", { name: "Salt Okunur Mutabakatı Çalıştır" }));

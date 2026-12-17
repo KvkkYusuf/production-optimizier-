@@ -6,7 +6,7 @@ import uuid
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as pkg_version
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -81,6 +81,7 @@ def enqueue_optimization_run(
     include_downtime: bool = True,
     random_seed: int | None = None,
     objective_config: dict[str, Any] | None = None,
+    duration_source: Literal["standard_rates", "ml_if_available"] = "standard_rates",
 ) -> OptimizationRun:
     """Validate site scope and input completeness, persist queued run, and dispatch run_id."""
     authorize(
@@ -107,8 +108,11 @@ def enqueue_optimization_run(
         horizon_end=end_utc,
         order_ids=order_ids,
         include_downtime=include_downtime,
+        duration_source=duration_source,
     )
 
+    pinned_ml_model_id = ctx.ml_duration_metadata.get("model_version_id")
+    model_version_tag = str(ctx.ml_duration_metadata.get("model_version_tag") or "v1")
     parameters: dict[str, Any] = {
         "plan_name": clean_name,
         "horizon_start": start_utc.isoformat(),
@@ -117,6 +121,8 @@ def enqueue_optimization_run(
         "max_time_seconds": float(max_time_seconds),
         "include_downtime": bool(include_downtime),
         "objective_config": dict(objective_config) if objective_config is not None else {},
+        "duration_source": duration_source,
+        "ml_model_version_id": str(pinned_ml_model_id) if pinned_ml_model_id else None,
     }
 
     run = OptimizationRun(
@@ -124,7 +130,7 @@ def enqueue_optimization_run(
         requested_by=principal.user_id,
         solver_name="ortools-cpsat",
         solver_version=_ortools_version(),
-        model_version="v1",
+        model_version=model_version_tag,
         random_seed=random_seed,
         input_snapshot=ctx.input_snapshot,
         parameters=parameters,

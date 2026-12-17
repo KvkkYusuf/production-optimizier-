@@ -330,6 +330,10 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
               permissions={session.user.permissions}
               csrfToken={session.csrfToken}
               onPlansChanged={() => loadSiteResources(selectedSite.id)}
+              onOpenPlan={(planId) => {
+                setFocusedPlanId(planId);
+                setActiveTab("plans");
+              }}
               baseUrl={baseUrl}
             />
           )}

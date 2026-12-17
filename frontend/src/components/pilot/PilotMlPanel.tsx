@@ -1,13 +1,19 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
+  archiveMlModel,
   fetchMlDurationReadiness,
+  fetchMlModels,
   fetchMlPredictionOptions,
   predictOperationDuration,
+  promoteMlModel,
+  trainMlModel,
   type DriftSummaryDto,
   type DurationModelEvaluationDto,
   type DurationPredictionDto,
+  type MlModelVersionDto,
   type SiteMlPredictionOptionsDto,
 } from "../../api/pilotClient";
+import { formatSiteDateTime } from "../../utils/formatters";
 
 export interface PilotMlPanelProps {
   siteId: string;
@@ -54,12 +60,17 @@ export function PilotMlPanel({
   baseUrl = "",
 }: PilotMlPanelProps) {
   const canReadPlans = permissions.includes("plans:read");
+  const canCreatePlans = permissions.includes("plans:create");
 
   const [minSamples, setMinSamples] = useState<number>(30);
   const [evaluation, setEvaluation] = useState<DurationModelEvaluationDto | null>(null);
   const [options, setOptions] = useState<SiteMlPredictionOptionsDto | null>(null);
+  const [models, setModels] = useState<MlModelVersionDto[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [registryBusy, setRegistryBusy] = useState<boolean>(false);
+  const [registryNotice, setRegistryNotice] = useState<string | null>(null);
+  const [registryError, setRegistryError] = useState<string | null>(null);
 
   const [machineId, setMachineId] = useState<string>("");
   const [productId, setProductId] = useState<string>("");
@@ -79,12 +90,14 @@ export function PilotMlPanel({
       setLoading(true);
       setErrorMsg(null);
       try {
-        const [evalResp, optsResp] = await Promise.all([
+        const [evalResp, optsResp, modelsResp] = await Promise.all([
           fetchMlDurationReadiness(siteId, samplesThreshold, baseUrl),
           fetchMlPredictionOptions(siteId, baseUrl),
+          fetchMlModels(siteId, baseUrl),
         ]);
         setEvaluation(evalResp);
         setOptions(optsResp);
+        setModels(modelsResp);
         setMachineId((prev) =>
           prev && optsResp.machines.some((m) => m.id === prev)
             ? prev
@@ -192,6 +205,55 @@ export function PilotMlPanel({
     }
   }
 
+  async function handleTrainModel() {
+    setRegistryBusy(true);
+    setRegistryError(null);
+    setRegistryNotice(null);
+    try {
+      const trained = await trainMlModel(siteId, { min_samples: minSamples }, csrfToken, baseUrl);
+      setRegistryNotice(
+        trained.model_beats_baseline
+          ? `${trained.version_tag} eğitildi (Durum: ${trained.status}).`
+          : `${trained.version_tag} eğitildi ancak baz oranı geçemediği için reddedildi (rejected).`,
+      );
+      await loadMlData(minSamples);
+    } catch (err) {
+      setRegistryError(err instanceof Error ? err.message : "Model eğitilemedi.");
+    } finally {
+      setRegistryBusy(false);
+    }
+  }
+
+  async function handlePromoteModel(modelId: string) {
+    setRegistryBusy(true);
+    setRegistryError(null);
+    setRegistryNotice(null);
+    try {
+      const promoted = await promoteMlModel(siteId, modelId, csrfToken, baseUrl);
+      setRegistryNotice(`${promoted.version_tag} tesisin aktif ML süre modeli yapıldı.`);
+      await loadMlData(minSamples);
+    } catch (err) {
+      setRegistryError(err instanceof Error ? err.message : "Model aktive edilemedi.");
+    } finally {
+      setRegistryBusy(false);
+    }
+  }
+
+  async function handleArchiveModel(modelId: string) {
+    setRegistryBusy(true);
+    setRegistryError(null);
+    setRegistryNotice(null);
+    try {
+      const archived = await archiveMlModel(siteId, modelId, csrfToken, baseUrl);
+      setRegistryNotice(`${archived.version_tag} arşivlendi.`);
+      await loadMlData(minSamples);
+    } catch (err) {
+      setRegistryError(err instanceof Error ? err.message : "Model arşivlenemedi.");
+    } finally {
+      setRegistryBusy(false);
+    }
+  }
+
   if (!canReadPlans) {
     return (
       <section className="pilot-card">
@@ -251,17 +313,22 @@ export function PilotMlPanel({
         <>
           <div className="pilot-kpi-strip" aria-label="ML Özet Metrikleri">
             <div className="pilot-kpi-pill">
-              <span className="muted">Önerilen Mod ({evaluation.model_version})</span>
+              <span className="muted">
+                Önerilen Mod ({evaluation.active_model_version ?? evaluation.model_version})
+              </span>
               <span
                 className={`solver-badge ${
+                  evaluation.active_model_version ||
                   evaluation.recommended_mode === "ml_duration_model"
                     ? "solver-badge-ok"
                     : "solver-badge-warn"
                 }`}
               >
-                {evaluation.recommended_mode === "ml_duration_model"
-                  ? "ML Süre Modeli Aktif"
-                  : "Standart Makine Hızı (Fallback)"}
+                {evaluation.active_model_version
+                  ? `Aktif Kayıtlı Model (${evaluation.active_model_version})`
+                  : evaluation.recommended_mode === "ml_duration_model"
+                    ? "ML Süre Modeli Aktif"
+                    : "Standart Makine Hızı (Fallback)"}
               </span>
             </div>
 
@@ -275,6 +342,10 @@ export function PilotMlPanel({
                 {evaluation.readiness.distinct_products} ürün •{" "}
                 {evaluation.readiness.span_days.toFixed(1)} gün
               </span>
+              <span className="muted">
+                Eksik desen: {evaluation.readiness.missing_pattern_count ?? 0} • Eksik en:{" "}
+                {evaluation.readiness.missing_width_count ?? 0}
+              </span>
             </div>
 
             <div className="pilot-kpi-pill">
@@ -285,6 +356,9 @@ export function PilotMlPanel({
               <span className="muted">
                 Son {evaluation.drift.recent_sample_count} örnek • Oran:{" "}
                 {formatMetric(evaluation.drift.mae_ratio, "x")}
+                {evaluation.drift.evaluation_window
+                  ? ` (${evaluation.drift.evaluation_window})`
+                  : ""}
               </span>
             </div>
 
@@ -349,6 +423,131 @@ export function PilotMlPanel({
                 </tr>
               </tbody>
             </table>
+
+            {evaluation.feature_names && evaluation.feature_names.length > 0 && (
+              <div className="pilot-transparency-box" aria-label="Model Özellikleri">
+                <strong>Model Özellikleri ({evaluation.feature_names.length}):</strong>{" "}
+                <span className="muted">{evaluation.feature_names.join(", ")}</span>
+              </div>
+            )}
+          </div>
+
+          <div className="pilot-section-divider" aria-label="Model Versiyonları ve Kayıt Defteri">
+            <div className="pilot-card-header">
+              <div>
+                <h4>Model Versiyonları ve Kayıt Defteri</h4>
+                <p className="muted">
+                  Optimizasyon motoru yalnızca aktif edilen ve baz oranları geçen kayıtlı modeli
+                  kullanır.
+                </p>
+              </div>
+              {canCreatePlans && (
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={registryBusy || loading}
+                  onClick={() => void handleTrainModel()}
+                >
+                  {registryBusy ? "İşleniyor..." : "Yeni Model Eğit ve Kaydet"}
+                </button>
+              )}
+            </div>
+
+            {registryError && (
+              <div role="alert" className="import-error-alert">
+                {registryError}
+              </div>
+            )}
+            {registryNotice && (
+              <div role="status" className="pilot-status-note">
+                {registryNotice}
+              </div>
+            )}
+
+            {models.length === 0 ? (
+              <p className="muted">Bu tesis için henüz kayıtlı ML model versiyonu yok.</p>
+            ) : (
+              <div className="table-scroll">
+                <table className="pilot-table">
+                  <thead>
+                    <tr>
+                      <th>Versiyon</th>
+                      <th>Durum</th>
+                      <th>Eğitim Zamanı ({siteTimezone})</th>
+                      <th>Baz MAE (dk)</th>
+                      <th>ML MAE / RMSE (dk)</th>
+                      <th>İyileştirme</th>
+                      <th>Belirsizlik</th>
+                      <th>Drift</th>
+                      <th>İşlem</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {models.map((m) => {
+                      const mDrift = driftBadgeInfo(m.drift.status);
+                      const canPromote =
+                        canCreatePlans &&
+                        m.model_beats_baseline &&
+                        (m.status === "candidate" || m.status === "archived");
+                      const canArchive =
+                        canCreatePlans && (m.status === "active" || m.status === "candidate");
+                      return (
+                        <tr key={m.id}>
+                          <td>
+                            <strong>{m.version_tag}</strong> ({m.algorithm})
+                          </td>
+                          <td>
+                            <span className={`status-badge status-badge-${m.status}`}>
+                              {m.status}
+                            </span>
+                          </td>
+                          <td>{formatSiteDateTime(m.trained_at, siteTimezone)}</td>
+                          <td>{formatMetric(m.baseline_test_metrics?.mae_minutes ?? null)}</td>
+                          <td>
+                            {formatMetric(m.ml_test_metrics?.mae_minutes ?? null)} /{" "}
+                            {formatMetric(m.ml_test_metrics?.rmse_minutes ?? null)}
+                          </td>
+                          <td>
+                            {m.mae_improvement_ratio !== null
+                              ? `%${(m.mae_improvement_ratio * 100).toFixed(1)}`
+                              : "—"}
+                          </td>
+                          <td>±{formatMetric(m.uncertainty_half_width_minutes, " dk")}</td>
+                          <td>
+                            <span className={`solver-badge ${mDrift.toneClass}`}>
+                              {mDrift.label}
+                            </span>
+                          </td>
+                          <td className="pilot-actions-cell">
+                            {canPromote && (
+                              <button
+                                type="button"
+                                className="btn-primary"
+                                disabled={registryBusy}
+                                onClick={() => void handlePromoteModel(m.id)}
+                              >
+                                Aktif Et
+                              </button>
+                            )}
+                            {canArchive && (
+                              <button
+                                type="button"
+                                className="btn-secondary"
+                                disabled={registryBusy}
+                                onClick={() => void handleArchiveModel(m.id)}
+                              >
+                                Arşivle
+                              </button>
+                            )}
+                            {!canPromote && !canArchive && "—"}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </>
       )}

@@ -105,6 +105,24 @@ export interface EnrichedPlanAssignmentDto {
   tardiness_minutes: number;
   is_late: boolean;
   status: string;
+  standard_duration_minutes?: number | null;
+  predicted_duration_minutes?: number | null;
+  uncertainty_half_width_minutes?: number | null;
+}
+
+export interface PlanMlPredictionSummaryDto {
+  requested_mode: string;
+  effective_mode: string;
+  model_version_id?: string | null;
+  model_version_tag?: string | null;
+  baseline_mae_minutes?: number | null;
+  ml_mae_minutes?: number | null;
+  ml_rmse_minutes?: number | null;
+  mae_improvement_ratio?: number | null;
+  uncertainty_half_width_minutes?: number | null;
+  drift_status?: string | null;
+  drift_mae_ratio?: number | null;
+  fallback_reason?: string | null;
 }
 
 export interface PlanMachineRowDto {
@@ -137,6 +155,7 @@ export interface PlanScheduleDto {
   assignments: EnrichedPlanAssignmentDto[];
   constraints_applied: string[];
   assumptions_and_warnings: string[];
+  ml_prediction_summary?: PlanMlPredictionSummaryDto | null;
 }
 
 export interface PlanComparisonKpiDeltaDto {
@@ -225,6 +244,7 @@ export interface OptimizationRunCreateDto {
   max_time_seconds: number;
   include_downtime: boolean;
   objective_config?: Record<string, unknown>;
+  duration_source?: "standard_rates" | "ml_if_available";
 }
 
 async function parsePilotJsonOrThrow<T>(response: Response): Promise<T> {
@@ -494,6 +514,15 @@ export interface RecordActualPayloadDto {
   mark_completed: boolean;
 }
 
+export interface PauseAssignmentPayloadDto {
+  paused_at?: string | null;
+  good_quantity?: string;
+  scrap_quantity?: string;
+  downtime_minutes?: number;
+  downtime_reason?: string | null;
+  energy_kwh?: string | null;
+}
+
 export interface MeasuredKpiDto {
   value: number | null;
   numerator: number | null;
@@ -603,6 +632,28 @@ export async function recordAssignmentActual(
 ): Promise<ExecutionActualDto> {
   const response = await fetch(
     `${baseUrl}/api/v1/execution/assignments/${encodeURIComponent(assignmentId)}/record-actual`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": csrfToken,
+        Accept: "application/json",
+      },
+      body: JSON.stringify(payload),
+    },
+  );
+  return parsePilotJsonOrThrow<ExecutionActualDto>(response);
+}
+
+export async function pauseAssignment(
+  assignmentId: string,
+  payload: PauseAssignmentPayloadDto,
+  csrfToken: string,
+  baseUrl = "",
+): Promise<ExecutionActualDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/execution/assignments/${encodeURIComponent(assignmentId)}/pause`,
     {
       method: "POST",
       credentials: "include",
@@ -821,6 +872,126 @@ export interface RescheduleOperationChangeDto {
   new_end_utc: string;
   start_shift_minutes: number;
   end_shift_minutes: number;
+  remaining_minutes: number;
+}
+
+export type OperationalEventType =
+  | "breakdown"
+  | "maintenance"
+  | "planned_stop"
+  | "blocked"
+  | "urgent_order"
+  | "material_delay"
+  | "shift_change"
+  | "speed_deviation";
+
+export type RescheduleEventSeverity = "low" | "medium" | "high" | "critical";
+
+export interface RescheduleEventDto {
+  id: string;
+  company_id: string;
+  site_id: string;
+  machine_id: string | null;
+  machine_code: string | null;
+  order_id: string | null;
+  order_no: string | null;
+  base_plan_id: string | null;
+  draft_plan_id: string | null;
+  event_type: OperationalEventType;
+  severity: RescheduleEventSeverity;
+  status: "open" | "rescheduled" | "dismissed";
+  occurred_at: string;
+  ends_at: string | null;
+  summary: string;
+  details: Record<string, unknown>;
+  created_by: string | null;
+  created_at: string;
+}
+
+export interface RescheduleEventCreateDto {
+  event_type: OperationalEventType;
+  severity?: RescheduleEventSeverity;
+  occurred_at: string;
+  ends_at?: string | null;
+  machine_id?: string | null;
+  order_id?: string | null;
+  summary: string;
+  details?: Record<string, unknown>;
+}
+
+export interface RescheduleTriggerItemDto {
+  trigger_type: string;
+  severity: RescheduleEventSeverity;
+  title: string;
+  detail: string;
+  recommended_event_time_utc: string;
+  entity_id: string | null;
+  machine_code: string | null;
+  order_no: string | null;
+}
+
+export interface RescheduleTriggerReportDto {
+  site_id: string;
+  active_plan_id: string | null;
+  as_of_utc: string;
+  reschedule_recommended: boolean;
+  highest_severity: RescheduleEventSeverity | null;
+  triggers: RescheduleTriggerItemDto[];
+}
+
+export interface RescheduleCostImpactDto {
+  late_orders_delta: number;
+  total_lateness_delta_minutes: number;
+  weighted_lateness_delta_minutes: number;
+  setup_delta_minutes: number;
+  makespan_delta_minutes: number;
+  reassigned_operations_count: number;
+  shifted_operations_count: number;
+  added_operations_count: number;
+  currency: string;
+  lateness_cost_delta: number | null;
+  setup_cost_delta: number | null;
+  reassignment_cost: number | null;
+  total_estimated_cost_delta: number | null;
+  cost_basis_note: string;
+}
+
+export interface DynamicRescheduleRequestDto {
+  event_time_utc: string;
+  max_time_seconds: number;
+  deviation_weight: number;
+  draft_plan_name?: string | null;
+  include_urgent_orders?: boolean;
+  urgent_order_ids?: string[] | null;
+  trigger_event_ids?: string[] | null;
+  lateness_penalty_per_hour?: number | null;
+  setup_cost_per_hour?: number | null;
+  reassignment_cost_per_op?: number | null;
+  currency?: string;
+}
+
+export interface RescheduleHistoryItemDto {
+  run_id: string;
+  created_at: string;
+  requested_by: string | null;
+  requested_by_name: string | null;
+  solver_status: string;
+  solve_time_seconds: number | null;
+  event_time_utc: string | null;
+  base_plan_id: string | null;
+  draft_plan_id: string | null;
+  draft_plan_name: string | null;
+  draft_plan_version: number | null;
+  draft_plan_status: string | null;
+  draft_approved_by_name: string | null;
+  draft_approved_at: string | null;
+  include_urgent_orders: boolean;
+  trigger_event_ids: string[];
+  deviation_weight: number | null;
+  makespan_delta: number | null;
+  total_lateness_delta: number | null;
+  setup_delta: number | null;
+  cost_impact_summary: Record<string, unknown> | null;
 }
 
 export interface DynamicRescheduleDto {
@@ -840,12 +1011,15 @@ export interface DynamicRescheduleDto {
   reassigned_count: number;
   shifted_count: number;
   unchanged_unstarted_count: number;
+  added_count: number;
   weighted_lateness_delta: number | null;
   total_lateness_delta: number | null;
   makespan_delta: number | null;
   setup_delta: number | null;
   before_kpi: RescheduleKpiSnapshotDto;
   after_kpi: RescheduleKpiSnapshotDto | null;
+  cost_impact: RescheduleCostImpactDto | null;
+  resolved_event_ids: string[];
   changes: RescheduleOperationChangeDto[];
 }
 
@@ -901,14 +1075,96 @@ export async function createMachineCalendarEvent(
   return parsePilotJsonOrThrow<MachineCalendarEventDto>(response);
 }
 
+export async function fetchRescheduleTriggers(
+  siteId: string,
+  baseUrl = "",
+): Promise<RescheduleTriggerReportDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/rescheduling/sites/${encodeURIComponent(siteId)}/triggers`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    },
+  );
+  return parsePilotJsonOrThrow<RescheduleTriggerReportDto>(response);
+}
+
+export async function fetchOperationalEvents(
+  siteId: string,
+  baseUrl = "",
+): Promise<RescheduleEventDto[]> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/rescheduling/sites/${encodeURIComponent(siteId)}/operational-events`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    },
+  );
+  return parsePilotJsonOrThrow<RescheduleEventDto[]>(response);
+}
+
+export async function createOperationalEvent(
+  siteId: string,
+  payload: RescheduleEventCreateDto,
+  csrfToken: string,
+  baseUrl = "",
+): Promise<RescheduleEventDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/rescheduling/sites/${encodeURIComponent(siteId)}/operational-events`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": csrfToken,
+        Accept: "application/json",
+      },
+      body: JSON.stringify(payload),
+    },
+  );
+  return parsePilotJsonOrThrow<RescheduleEventDto>(response);
+}
+
+export async function dismissOperationalEvent(
+  siteId: string,
+  eventId: string,
+  csrfToken: string,
+  baseUrl = "",
+): Promise<RescheduleEventDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/rescheduling/sites/${encodeURIComponent(siteId)}/operational-events/${encodeURIComponent(eventId)}/dismiss`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "X-CSRF-Token": csrfToken,
+        Accept: "application/json",
+      },
+    },
+  );
+  return parsePilotJsonOrThrow<RescheduleEventDto>(response);
+}
+
+export async function fetchRescheduleHistory(
+  siteId: string,
+  baseUrl = "",
+): Promise<RescheduleHistoryItemDto[]> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/rescheduling/sites/${encodeURIComponent(siteId)}/history`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    },
+  );
+  return parsePilotJsonOrThrow<RescheduleHistoryItemDto[]>(response);
+}
+
 export async function triggerDynamicReschedule(
   siteId: string,
-  payload: {
-    event_time_utc: string;
-    max_time_seconds: number;
-    deviation_weight: number;
-    draft_plan_name?: string | null;
-  },
+  payload: DynamicRescheduleRequestDto,
   csrfToken: string,
   baseUrl = "",
 ): Promise<DynamicRescheduleDto> {
@@ -1006,6 +1262,8 @@ export interface DataReadinessDto {
   missing_timestamp_count: number;
   invalid_duration_count: number;
   missing_rate_count: number;
+  missing_pattern_count?: number;
+  missing_width_count?: number;
   distinct_machines: number;
   distinct_products: number;
   span_days: number;
@@ -1026,6 +1284,7 @@ export interface DriftSummaryDto {
   recent_mae_minutes: number | null;
   mae_ratio: number | null;
   mean_bias_minutes: number | null;
+  evaluation_window?: "holdout_test" | "post_training" | "insufficient_data";
 }
 
 export interface DurationModelEvaluationDto {
@@ -1042,6 +1301,36 @@ export interface DurationModelEvaluationDto {
   mae_improvement_ratio: number | null;
   uncertainty_half_width_minutes: number | null;
   drift: DriftSummaryDto;
+  feature_names?: string[];
+  active_model_id?: string | null;
+  active_model_version?: string | null;
+}
+
+export interface MlModelVersionDto {
+  id: string;
+  site_id: string;
+  model_type: string;
+  algorithm: string;
+  version_no: number;
+  version_tag: string;
+  status: "candidate" | "active" | "archived" | "rejected";
+  model_beats_baseline: boolean;
+  feature_names: string[];
+  train_count: number;
+  validation_count: number;
+  test_count: number;
+  baseline_test_metrics: ErrorMetricsDto | null;
+  ml_test_metrics: ErrorMetricsDto | null;
+  mae_improvement_ratio: number | null;
+  uncertainty_half_width_minutes: number | null;
+  validation_mae_minutes: number | null;
+  drift: DriftSummaryDto;
+  trained_by: string | null;
+  trained_by_name: string | null;
+  trained_at: string;
+  promoted_by: string | null;
+  promoted_by_name: string | null;
+  promoted_at: string | null;
 }
 
 export interface DurationPredictionRequestDto {
@@ -1152,6 +1441,83 @@ export async function predictOperationDuration(
   return parsePilotJsonOrThrow<DurationPredictionDto>(response);
 }
 
+export async function fetchMlModels(
+  siteId: string,
+  baseUrl = "",
+): Promise<MlModelVersionDto[]> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/ml/sites/${encodeURIComponent(siteId)}/models`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    },
+  );
+  return parsePilotJsonOrThrow<MlModelVersionDto[]>(response);
+}
+
+export async function trainMlModel(
+  siteId: string,
+  payload: { min_samples?: number; min_improvement_ratio?: number },
+  csrfToken: string,
+  baseUrl = "",
+): Promise<MlModelVersionDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/ml/sites/${encodeURIComponent(siteId)}/models/train`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": csrfToken,
+        Accept: "application/json",
+      },
+      body: JSON.stringify(payload),
+    },
+  );
+  return parsePilotJsonOrThrow<MlModelVersionDto>(response);
+}
+
+export async function promoteMlModel(
+  siteId: string,
+  modelId: string,
+  csrfToken: string,
+  baseUrl = "",
+): Promise<MlModelVersionDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/ml/sites/${encodeURIComponent(siteId)}/models/${encodeURIComponent(modelId)}/promote`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "X-CSRF-Token": csrfToken,
+        Accept: "application/json",
+      },
+    },
+  );
+  return parsePilotJsonOrThrow<MlModelVersionDto>(response);
+}
+
+export async function archiveMlModel(
+  siteId: string,
+  modelId: string,
+  csrfToken: string,
+  baseUrl = "",
+): Promise<MlModelVersionDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/ml/sites/${encodeURIComponent(siteId)}/models/${encodeURIComponent(modelId)}/archive`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "X-CSRF-Token": csrfToken,
+        Accept: "application/json",
+      },
+    },
+  );
+  return parsePilotJsonOrThrow<MlModelVersionDto>(response);
+}
+
 // --- Phase 8: Read-Only OT Telemetry & ERP/MES Reconciliation ---
 
 export type TelemetryFreshnessStatus = "fresh" | "stale" | "bad_quality" | "no_telemetry";
@@ -1189,6 +1555,21 @@ export interface TelemetryEventInputDto {
   event_value?: string | null;
   unit?: string | null;
   raw_payload?: Record<string, unknown> | null;
+  gateway_id?: string | null;
+  sequence_no?: number | null;
+}
+
+export interface SiteIntegrationHealthDto {
+  site_id: string;
+  protocol_mode: string;
+  mqtt_topic_template: string;
+  supported_sources: string[];
+  stale_after_minutes: number;
+  total_machines: number;
+  fresh_count: number;
+  stale_count: number;
+  bad_quality_count: number;
+  no_telemetry_count: number;
 }
 
 export interface RejectedTelemetryItemDto {
@@ -1253,6 +1634,22 @@ export async function fetchTelemetryFreshness(
     },
   );
   return parsePilotJsonOrThrow<MachineFreshnessDto[]>(response);
+}
+
+export async function fetchIntegrationHealth(
+  siteId: string,
+  staleAfterMinutes = 15,
+  baseUrl = "",
+): Promise<SiteIntegrationHealthDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/integrations/sites/${encodeURIComponent(siteId)}/health?stale_after_minutes=${encodeURIComponent(String(staleAfterMinutes))}`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    },
+  );
+  return parsePilotJsonOrThrow<SiteIntegrationHealthDto>(response);
 }
 
 export async function fetchTelemetryEvents(

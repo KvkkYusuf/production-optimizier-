@@ -21,6 +21,8 @@ class TelemetryEventInputSchema(BaseModel):
     event_value: Decimal | None = None
     unit: str | None = Field(default=None, max_length=30)
     raw_payload: dict[str, Any] | None = None
+    gateway_id: str | None = Field(default=None, min_length=1, max_length=80)
+    sequence_no: int | None = Field(default=None, ge=0)
 
 
 class TelemetryBatchIngestRequest(BaseModel):
@@ -74,6 +76,21 @@ class MachineFreshnessResponse(BaseModel):
     age_minutes: float | None
     last_quality_code: str | None
     last_event_type: str | None
+
+
+class SiteIntegrationHealthResponse(BaseModel):
+    """Read-only OT integration contract metadata and freshness health summary."""
+
+    site_id: uuid.UUID
+    protocol_mode: str
+    mqtt_topic_template: str
+    supported_sources: list[str]
+    stale_after_minutes: int
+    total_machines: int
+    fresh_count: int
+    stale_count: int
+    bad_quality_count: int
+    no_telemetry_count: int
 
 
 class ExternalOrderItemRequest(BaseModel):

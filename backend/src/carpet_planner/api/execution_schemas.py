@@ -15,6 +15,17 @@ class StartAssignmentRequest(BaseModel):
     started_at: datetime | None = None
 
 
+class PauseAssignmentRequest(BaseModel):
+    """Pause/stop an active-plan assignment and record partial output or downtime."""
+
+    paused_at: datetime | None = None
+    good_quantity: Decimal = Field(default=Decimal(0), ge=0)
+    scrap_quantity: Decimal = Field(default=Decimal(0), ge=0)
+    downtime_minutes: int = Field(default=0, ge=0)
+    downtime_reason: str | None = Field(default=None, max_length=150)
+    energy_kwh: Decimal | None = Field(default=None, ge=0)
+
+
 class RecordActualRequest(BaseModel):
     """Shop-floor production output, downtime, and optional energy reading."""
 

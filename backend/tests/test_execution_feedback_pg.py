@@ -294,7 +294,8 @@ def test_operator_execution_feedback_rollup_and_measured_kpis(
     assert wl_data["active_plan_id"] == str(world.active_plan_a_id)
     assert len(wl_data["items"]) == 2
 
-    # 1. Start and record seq=1 (WEAVE) -> must NOT update order_line.completed_quantity yet.
+    # 1. Start, pause (releasing for resume), resume, and record final segment of seq=1 (WEAVE)
+    # -> must NOT update order_line.completed_quantity yet.
     start_resp = op_client.post(
         f"/api/v1/execution/assignments/{world.asgn_a1_weave_id}/start",
         headers={"X-CSRF-Token": op_csrf},
@@ -303,15 +304,38 @@ def test_operator_execution_feedback_rollup_and_measured_kpis(
     assert start_resp.status_code == 200
     assert start_resp.json()["assignment_status"] == "started"
 
+    pause_resp = op_client.post(
+        f"/api/v1/execution/assignments/{world.asgn_a1_weave_id}/pause",
+        headers={"X-CSRF-Token": op_csrf},
+        json={
+            "paused_at": (base + timedelta(minutes=45)).isoformat(),
+            "good_quantity": "30.0",
+            "scrap_quantity": "2.0",
+            "downtime_minutes": 10,
+            "downtime_reason": "Yarn break",
+            "energy_kwh": None,
+        },
+    )
+    assert pause_resp.status_code == 200
+    assert pause_resp.json()["assignment_status"] == "released"
+    assert Decimal(pause_resp.json()["order_line_completed_quantity"]) == Decimal(0)
+
+    resume_resp = op_client.post(
+        f"/api/v1/execution/assignments/{world.asgn_a1_weave_id}/start",
+        headers={"X-CSRF-Token": op_csrf},
+        json={"started_at": (base + timedelta(minutes=55)).isoformat()},
+    )
+    assert resume_resp.status_code == 200
+    assert resume_resp.json()["assignment_status"] == "started"
+
     rec_weave = op_client.post(
         f"/api/v1/execution/assignments/{world.asgn_a1_weave_id}/record-actual",
         headers={"X-CSRF-Token": op_csrf},
         json={
             "ended_at": (base + timedelta(minutes=125)).isoformat(),
-            "good_quantity": "95.0",
-            "scrap_quantity": "5.0",
-            "downtime_minutes": 10,
-            "downtime_reason": "Yarn break",
+            "good_quantity": "65.0",
+            "scrap_quantity": "3.0",
+            "downtime_minutes": 0,
             "energy_kwh": None,
             "mark_completed": True,
         },
@@ -344,18 +368,19 @@ def test_operator_execution_feedback_rollup_and_measured_kpis(
     assert kpi["schedule_adherence"]["value"] == 1.0
     assert kpi["on_time_delivery"]["value"] == 1.0
     assert kpi["scrap_rate"]["value"] == pytest.approx(10.0 / 195.0, abs=1e-4)
-    assert kpi["machine_utilization"]["value"] == pytest.approx(210.0 / 225.0, abs=1e-4)
+    assert kpi["machine_utilization"]["value"] == pytest.approx(200.0 / 215.0, abs=1e-4)
     assert kpi["energy_per_good_unit"]["value"] is None
     assert kpi["energy_per_good_unit"]["unavailable_reason"] is not None
 
     with pg_factory() as session:
-        audit_count = session.scalars(
+        audits = session.scalars(
             select(AuditLog).where(
                 AuditLog.company_id == world.comp_a_id,
                 AuditLog.entity_type == "production_actual",
             )
         ).all()
-        assert len(audit_count) == 3  # 1 start + 2 actuals
+        assert len(audits) == 5  # start + pause + resume start + 2 record_actual
+        assert any(row.action == "pause_operation" for row in audits)
 
 
 def test_execution_rbac_isolation_draft_conflict_and_validation(
@@ -365,12 +390,19 @@ def test_execution_rbac_isolation_draft_conflict_and_validation(
     base = datetime(2026, 12, 15, 6, 0, tzinfo=UTC)
     op_a_client, op_a_csrf = _login(pg_factory, "operator@a.example")
 
-    # Starting/recording a draft plan assignment -> 409 Conflict.
+    # Starting/pausing a draft plan assignment or pausing a planned assignment -> 409 Conflict.
     draft_start = op_a_client.post(
         f"/api/v1/execution/assignments/{world.asgn_a_draft_id}/start",
         headers={"X-CSRF-Token": op_a_csrf},
     )
     assert draft_start.status_code == 409
+
+    planned_pause = op_a_client.post(
+        f"/api/v1/execution/assignments/{world.asgn_a1_weave_id}/pause",
+        headers={"X-CSRF-Token": op_a_csrf},
+        json={"downtime_minutes": 5},
+    )
+    assert planned_pause.status_code == 409
 
     # Inverted timestamps -> 422 Unprocessable Entity.
     bad_ts = op_a_client.post(
@@ -396,6 +428,14 @@ def test_execution_rbac_isolation_draft_conflict_and_validation(
             ).status_code
             == 403
         )
+        assert (
+            client.post(
+                f"/api/v1/execution/assignments/{world.asgn_a1_weave_id}/pause",
+                headers={"X-CSRF-Token": csrf},
+                json={"downtime_minutes": 5},
+            ).status_code
+            == 403
+        )
 
     # Cross-tenant operator B cannot read Company A worklist/KPIs or mutate Company A assignment.
     op_b_client, op_b_csrf = _login(pg_factory, "operator@b.example")
@@ -411,3 +451,25 @@ def test_execution_rbac_isolation_draft_conflict_and_validation(
         ).status_code
         == 403
     )
+    assert (
+        op_b_client.post(
+            f"/api/v1/execution/assignments/{world.asgn_a1_weave_id}/pause",
+            headers={"X-CSRF-Token": op_b_csrf},
+            json={"downtime_minutes": 5},
+        ).status_code
+        == 403
+    )
+
+    # Start asgn_a1_weave_id, then verify paused_at <= started_at -> 422 Unprocessable Entity.
+    started_ok = op_a_client.post(
+        f"/api/v1/execution/assignments/{world.asgn_a1_weave_id}/start",
+        headers={"X-CSRF-Token": op_a_csrf},
+        json={"started_at": base.isoformat()},
+    )
+    assert started_ok.status_code == 200
+    bad_pause_ts = op_a_client.post(
+        f"/api/v1/execution/assignments/{world.asgn_a1_weave_id}/pause",
+        headers={"X-CSRF-Token": op_a_csrf},
+        json={"paused_at": base.isoformat(), "downtime_minutes": 5},
+    )
+    assert bad_pause_ts.status_code == 422

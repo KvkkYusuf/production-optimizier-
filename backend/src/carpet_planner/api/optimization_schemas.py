@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -26,6 +26,7 @@ class OptimizationRunCreateRequest(BaseModel):
     include_downtime: bool = True
     random_seed: int | None = Field(default=None, ge=0)
     objective_config: dict[str, Any] = Field(default_factory=dict)
+    duration_source: Literal["standard_rates", "ml_if_available"] = "standard_rates"
 
     @model_validator(mode="after")
     def _validate_request(self) -> OptimizationRunCreateRequest:

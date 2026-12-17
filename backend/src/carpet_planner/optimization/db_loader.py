@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import math
 import uuid
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
@@ -29,9 +30,20 @@ from carpet_planner.db.models import (
     Shift,
     Site,
 )
+from carpet_planner.ml.duration_estimator import (
+    RidgeDurationModel,
+    evaluate_live_drift,
+    resolve_local_shift_name,
+)
+from carpet_planner.ml.service import (
+    _load_site_historical_samples,
+    get_active_site_duration_model,
+    load_site_shift_windows,
+)
 from carpet_planner.planning.models import (
     DowntimeEvent,
     MachineCapability,
+    OperationDurationOverride,
     Order,
     PlanningDataset,
     ProductRoutingStep,
@@ -41,6 +53,7 @@ from carpet_planner.planning.models import (
 from carpet_planner.planning.models import (
     Product as DomainProduct,
 )
+from carpet_planner.planning.schedule import compute_processing_minutes
 from carpet_planner.tenancy.service import NotFoundError
 
 
@@ -64,6 +77,10 @@ class LoadedSitePlanningContext:
     product_operation_ids_by_key: dict[tuple[str, int], uuid.UUID]
     machine_ids_by_code: dict[str, uuid.UUID]
     remaining_qty_by_sched_no: dict[str, Decimal]
+    ml_duration_metadata: dict[str, Any] = field(default_factory=dict)
+    ml_operation_estimates: dict[tuple[str, int, str], dict[str, float]] = field(
+        default_factory=dict
+    )
 
 
 def expand_shift_windows(
@@ -124,6 +141,9 @@ def load_site_planning_context(
     horizon_end: datetime,
     order_ids: list[uuid.UUID] | None = None,
     include_downtime: bool = True,
+    duration_source: Literal["standard_rates", "ml_if_available"] = "standard_rates",
+    ml_model_version_id: uuid.UUID | None = None,
+    include_completed_lines: bool = False,
 ) -> LoadedSitePlanningContext:
     """Load and completeness-check PostgreSQL data for a company/site optimization run."""
     site = db.scalar(select(Site).where(Site.id == site_id, Site.company_id == company_id))
@@ -182,7 +202,11 @@ def load_site_planning_context(
             .order_by(OrderLine.order_id, OrderLine.line_no)
         )
     )
-    active_lines = [line for line in db_lines if line.quantity - line.completed_quantity > 0]
+    active_lines = (
+        list(db_lines)
+        if include_completed_lines
+        else [line for line in db_lines if line.quantity - line.completed_quantity > 0]
+    )
     if not active_lines:
         issues.append(
             {
@@ -211,14 +235,16 @@ def load_site_planning_context(
     for line in active_lines:
         parent_order = order_by_id[line.order_id]
         prod = product_by_id[line.product_id]
-        remaining = line.quantity - line.completed_quantity
+        raw_remaining = line.quantity - line.completed_quantity
+        remaining = raw_remaining if raw_remaining > 0 else Decimal(0)
+        domain_qty = float(remaining) if remaining > 0 else float(line.quantity)
         sched_no = f"{parent_order.order_no}#L{line.line_no}"
         domain_orders.append(
             Order(
                 order_no=sched_no,
                 site_code=site.name,
                 product_code=prod.code,
-                quantity=float(remaining),
+                quantity=domain_qty,
                 uom=prod.base_uom,
                 requested_due_at_utc=parent_order.requested_due_at.astimezone(UTC),
                 priority=parent_order.priority,
@@ -496,6 +522,156 @@ def load_site_planning_context(
                     )
                 )
 
+    duration_overrides: list[OperationDurationOverride] = []
+    ml_operation_estimates: dict[tuple[str, int, str], dict[str, float]] = {}
+    ml_duration_metadata: dict[str, Any] = {
+        "requested_mode": duration_source,
+        "effective_mode": "standard_rates",
+        "model_version_id": None,
+        "model_version_tag": None,
+        "algorithm": None,
+        "baseline_mae_minutes": None,
+        "ml_mae_minutes": None,
+        "ml_rmse_minutes": None,
+        "mae_improvement_ratio": None,
+        "uncertainty_half_width_minutes": None,
+        "drift_status": None,
+        "drift_mae_ratio": None,
+        "overridden_candidates_count": 0,
+        "fallback_reason": None,
+    }
+
+    if duration_source == "ml_if_available":
+        model_row = get_active_site_duration_model(
+            db,
+            company_id=company_id,
+            site_id=site_id,
+            model_version_id=ml_model_version_id,
+        )
+        if model_row is not None and model_row.model_beats_baseline:
+            ml_model = RidgeDurationModel.from_dict(model_row.artifact_payload)
+            metrics_raw = dict(model_row.metrics_summary or {})
+            raw_base = metrics_raw.get("baseline_test_metrics")
+            base_test: dict[str, Any] = raw_base if isinstance(raw_base, dict) else {}
+            raw_ml_test = metrics_raw.get("ml_test_metrics")
+            ml_test: dict[str, Any] = raw_ml_test if isinstance(raw_ml_test, dict) else {}
+            val_mae_raw = metrics_raw.get("validation_mae_minutes")
+            val_mae = float(val_mae_raw) if val_mae_raw is not None else None
+            hist_samples = _load_site_historical_samples(db, site=site)[0]
+            live_drift = evaluate_live_drift(
+                ml_model,
+                hist_samples,
+                validation_mae_minutes=val_mae,
+                trained_after_utc=model_row.trained_at,
+            )
+            site_shifts = load_site_shift_windows(db, site_id=site.id)
+            horizon_shift_name = resolve_local_shift_name(
+                horizon_start, site.timezone, site_shifts
+            )
+            prod_by_code = {p.code: p for p in db_products}
+            steps_by_prod_code: dict[str, list[ProductRoutingStep]] = defaultdict(list)
+            for ds in domain_steps:
+                steps_by_prod_code[ds.product_code].append(ds)
+            caps_by_cand_key: dict[tuple[str, str, str, str], list[MachineCapability]] = defaultdict(
+                list
+            )
+            for dc in domain_caps:
+                caps_by_cand_key[
+                    (dc.site_code, dc.product_code, dc.operation_code, dc.machine_group)
+                ].append(dc)
+
+            for dom_order in domain_orders:
+                db_prod = prod_by_code.get(dom_order.product_code)
+                pattern_code = db_prod.pattern_code if db_prod is not None else None
+                width_mm_val = (
+                    float(db_prod.width_mm)
+                    if db_prod is not None and db_prod.width_mm is not None
+                    else None
+                )
+                for step_item in steps_by_prod_code.get(dom_order.product_code, ()):
+                    cand_caps = caps_by_cand_key.get(
+                        (
+                            dom_order.site_code,
+                            dom_order.product_code,
+                            step_item.operation_code,
+                            step_item.machine_group,
+                        ),
+                        (),
+                    )
+                    for cap_item in cand_caps:
+                        std_proc = compute_processing_minutes(
+                            dom_order.quantity, cap_item.rate_per_hour
+                        )
+                        std_baseline_float = (dom_order.quantity / cap_item.rate_per_hour) * 60.0
+                        pred = ml_model.predict_interval(
+                            machine_code=cap_item.machine_code,
+                            product_code=dom_order.product_code,
+                            operation_code=step_item.operation_code,
+                            quantity=dom_order.quantity,
+                            standard_baseline_minutes=std_baseline_float,
+                            setup_minutes=0,
+                            planned_start_utc=horizon_start,
+                            pattern_code=pattern_code,
+                            width_mm=width_mm_val,
+                            shift_name=horizon_shift_name,
+                        )
+                        low_bound = max(1, round(std_proc * 0.25))
+                        high_bound = max(1, round(std_proc * 3.0))
+                        pred_int = max(1, min(high_bound, max(low_bound, math.ceil(pred.point_minutes))))
+                        duration_overrides.append(
+                            OperationDurationOverride(
+                                order_no=dom_order.order_no,
+                                sequence_no=step_item.sequence_no,
+                                machine_code=cap_item.machine_code,
+                                processing_minutes=pred_int,
+                            )
+                        )
+                        ml_operation_estimates[
+                            (dom_order.order_no, step_item.sequence_no, cap_item.machine_code)
+                        ] = {
+                            "standard_minutes": float(std_proc),
+                            "predicted_minutes": float(pred_int),
+                            "uncertainty_half_width_minutes": float(ml_model.uncertainty_half_width),
+                        }
+
+            ml_duration_metadata = {
+                "requested_mode": duration_source,
+                "effective_mode": "ml_duration_model",
+                "model_version_id": str(model_row.id),
+                "model_version_tag": model_row.version_tag,
+                "algorithm": model_row.algorithm,
+                "baseline_mae_minutes": (
+                    float(base_test["mae_minutes"])
+                    if base_test.get("mae_minutes") is not None
+                    else None
+                ),
+                "ml_mae_minutes": (
+                    float(ml_test["mae_minutes"])
+                    if ml_test.get("mae_minutes") is not None
+                    else None
+                ),
+                "ml_rmse_minutes": (
+                    float(ml_test["rmse_minutes"])
+                    if ml_test.get("rmse_minutes") is not None
+                    else None
+                ),
+                "mae_improvement_ratio": (
+                    float(metrics_raw["mae_improvement_ratio"])
+                    if metrics_raw.get("mae_improvement_ratio") is not None
+                    else None
+                ),
+                "uncertainty_half_width_minutes": float(ml_model.uncertainty_half_width),
+                "drift_status": live_drift.status,
+                "drift_mae_ratio": live_drift.mae_ratio,
+                "overridden_candidates_count": len(duration_overrides),
+                "fallback_reason": None,
+            }
+        else:
+            ml_duration_metadata["fallback_reason"] = (
+                "Tesis için aktif ve doğrulama kapısını geçmiş ML süre modeli bulunmadığından "
+                "standart makine hızları kullanıldı."
+            )
+
     dataset = PlanningDataset(
         products=domain_products,
         machine_capabilities=tuple(domain_caps),
@@ -505,6 +681,7 @@ def load_site_planning_context(
         orders=tuple(domain_orders),
         downtimes=tuple(domain_downtimes),
         is_demo_data=False,
+        duration_overrides=tuple(duration_overrides),
     )
     input_snapshot: dict[str, Any] = {
         "site_id": str(site_id),
@@ -516,6 +693,7 @@ def load_site_planning_context(
         "order_line_count": len(domain_orders),
         "product_count": len(domain_products),
         "eligible_machine_count": len(eligible_machine_ids),
+        "ml_duration": ml_duration_metadata,
     }
 
     return LoadedSitePlanningContext(
@@ -526,4 +704,6 @@ def load_site_planning_context(
         product_operation_ids_by_key=product_operation_ids_by_key,
         machine_ids_by_code=machine_ids_by_code,
         remaining_qty_by_sched_no=remaining_qty_by_sched_no,
+        ml_duration_metadata=ml_duration_metadata,
+        ml_operation_estimates=ml_operation_estimates,
     )

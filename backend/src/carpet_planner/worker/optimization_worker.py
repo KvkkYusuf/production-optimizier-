@@ -7,7 +7,7 @@ import time
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
@@ -144,6 +144,14 @@ def execute_optimization_run(
     include_downtime = bool(params.get("include_downtime", True))
     max_time_seconds = float(params.get("max_time_seconds", 15.0))
     plan_name = str(params.get("plan_name") or f"CP-SAT-{run_id.hex[:8]}")
+    raw_duration_source = params.get("duration_source")
+    duration_source: Literal["standard_rates", "ml_if_available"] = (
+        "ml_if_available" if raw_duration_source == "ml_if_available" else "standard_rates"
+    )
+    raw_ml_model_id = params.get("ml_model_version_id")
+    ml_model_version_id = (
+        uuid.UUID(str(raw_ml_model_id)) if isinstance(raw_ml_model_id, str) and raw_ml_model_id else None
+    )
 
     with session_factory() as db:
         try:
@@ -155,6 +163,8 @@ def execute_optimization_run(
                 horizon_end=horizon_end,
                 order_ids=order_ids,
                 include_downtime=include_downtime,
+                duration_source=duration_source,
+                ml_model_version_id=ml_model_version_id,
             )
         except IncompleteOptimizationDataError as exc:
             with session_factory() as err_db:
@@ -253,6 +263,7 @@ def execute_optimization_run(
                 )
             )
             next_version = int(current_max or 0) + 1
+            base_obj_cfg = dict(params.get("objective_config") or {})
             draft_plan = ProductionPlan(
                 site_id=run.site_id,
                 plan_name=plan_name,
@@ -261,7 +272,7 @@ def execute_optimization_run(
                 horizon_end=horizon_end,
                 status="draft",
                 row_version=1,
-                objective_config=dict(params.get("objective_config") or {}),
+                objective_config=base_obj_cfg,
                 solver_status=result.status,
                 objective_value=run.objective_value,
                 created_by=run.requested_by,
@@ -271,22 +282,41 @@ def execute_optimization_run(
             db.add(draft_plan)
             db.flush()
 
+            created_assignments: list[tuple[PlanAssignment, tuple[str, int, str]]] = []
             for op in result.plan.operations:
-                db.add(
-                    PlanAssignment(
-                        plan_id=draft_plan.id,
-                        order_line_id=ctx.order_line_ids_by_sched_no[op.order_no],
-                        product_operation_id=ctx.product_operation_ids_by_key[
-                            (op.product_code, op.sequence_no)
-                        ],
-                        machine_id=ctx.machine_ids_by_code[op.machine_code],
-                        assigned_quantity=ctx.remaining_qty_by_sched_no[op.order_no],
-                        starts_at=op.setup_start_utc,
-                        ends_at=op.end_utc,
-                        setup_minutes=op.setup_minutes,
-                        status="planned",
-                    )
+                assignment_row = PlanAssignment(
+                    plan_id=draft_plan.id,
+                    order_line_id=ctx.order_line_ids_by_sched_no[op.order_no],
+                    product_operation_id=ctx.product_operation_ids_by_key[
+                        (op.product_code, op.sequence_no)
+                    ],
+                    machine_id=ctx.machine_ids_by_code[op.machine_code],
+                    assigned_quantity=ctx.remaining_qty_by_sched_no[op.order_no],
+                    starts_at=op.setup_start_utc,
+                    ends_at=op.end_utc,
+                    setup_minutes=op.setup_minutes,
+                    status="planned",
                 )
+                db.add(assignment_row)
+                created_assignments.append(
+                    (assignment_row, (op.order_no, op.sequence_no, op.machine_code))
+                )
+
+            if ctx.ml_duration_metadata.get("requested_mode") == "ml_if_available":
+                db.flush()
+                assignment_estimates: dict[str, dict[str, float]] = {}
+                if ctx.ml_duration_metadata.get("effective_mode") == "ml_duration_model":
+                    for assignment_row, est_key in created_assignments:
+                        est = ctx.ml_operation_estimates.get(est_key)
+                        if est is not None:
+                            assignment_estimates[str(assignment_row.id)] = est
+                draft_plan.objective_config = {
+                    **base_obj_cfg,
+                    "ml_duration": {
+                        **ctx.ml_duration_metadata,
+                        "assignment_estimates": assignment_estimates,
+                    },
+                }
 
             run.plan_id = draft_plan.id
             run.status = db_status

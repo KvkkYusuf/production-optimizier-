@@ -117,6 +117,16 @@ class DowntimeEvent:
 
 
 @dataclass(frozen=True)
+class OperationDurationOverride:
+    """Optional ML-predicted processing duration override for a specific candidate assignment."""
+
+    order_no: str
+    sequence_no: int
+    machine_code: str
+    processing_minutes: int
+
+
+@dataclass(frozen=True)
 class PlanningDataset:
     """Validated snapshot of all planning inputs independent of storage source."""
 
@@ -128,6 +138,7 @@ class PlanningDataset:
     orders: tuple[Order, ...]
     downtimes: tuple[DowntimeEvent, ...]
     is_demo_data: bool
+    duration_overrides: tuple[OperationDurationOverride, ...] = ()
 
 
 @dataclass(frozen=True)

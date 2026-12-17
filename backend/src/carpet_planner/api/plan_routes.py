@@ -22,6 +22,7 @@ from carpet_planner.api.plan_schemas import (
     PlanCreateRequest,
     PlanKpiSummaryResponse,
     PlanMachineRowResponse,
+    PlanMlPredictionSummaryResponse,
     PlanResponse,
     PlanRestoreRequest,
     PlanScheduleResponse,
@@ -403,11 +404,32 @@ def get_plan_schedule(
                 tardiness_minutes=a.tardiness_minutes,
                 is_late=a.is_late,
                 status=a.status,
+                standard_duration_minutes=a.standard_duration_minutes,
+                predicted_duration_minutes=a.predicted_duration_minutes,
+                uncertainty_half_width_minutes=a.uncertainty_half_width_minutes,
             )
             for a in view.assignments
         ],
         constraints_applied=view.constraints_applied,
         assumptions_and_warnings=view.assumptions_and_warnings,
+        ml_prediction_summary=(
+            PlanMlPredictionSummaryResponse(
+                requested_mode=view.ml_prediction_summary.requested_mode,
+                effective_mode=view.ml_prediction_summary.effective_mode,
+                model_version_id=view.ml_prediction_summary.model_version_id,
+                model_version_tag=view.ml_prediction_summary.model_version_tag,
+                baseline_mae_minutes=view.ml_prediction_summary.baseline_mae_minutes,
+                ml_mae_minutes=view.ml_prediction_summary.ml_mae_minutes,
+                ml_rmse_minutes=view.ml_prediction_summary.ml_rmse_minutes,
+                mae_improvement_ratio=view.ml_prediction_summary.mae_improvement_ratio,
+                uncertainty_half_width_minutes=view.ml_prediction_summary.uncertainty_half_width_minutes,
+                drift_status=view.ml_prediction_summary.drift_status,
+                drift_mae_ratio=view.ml_prediction_summary.drift_mae_ratio,
+                fallback_reason=view.ml_prediction_summary.fallback_reason,
+            )
+            if view.ml_prediction_summary is not None
+            else None
+        ),
     )
 
 

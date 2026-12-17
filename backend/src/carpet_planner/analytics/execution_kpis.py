@@ -176,7 +176,8 @@ def compute_plan_vs_actual_report(
     measured_energy_sum = 0.0
 
     all_actual_starts: list[datetime] = []
-    all_actual_ends: list[datetime] = []
+    all_recorded_ends: list[datetime] = []
+    all_completed_ends: list[datetime] = []
     all_planned_starts: list[datetime] = []
     all_planned_ends: list[datetime] = []
 
@@ -197,12 +198,15 @@ def compute_plan_vs_actual_report(
         starts = [_utc(a.started_at_utc) for a in linked if a.started_at_utc is not None]
         ends = [_utc(a.ended_at_utc) for a in linked if a.ended_at_utc is not None]
         actual_start = min(starts) if starts else None
-        actual_end = max(ends) if ends else None
+        raw_actual_end = max(ends) if ends else None
+        actual_end = raw_actual_end if op.status == "completed" else None
 
         if actual_start is not None:
             all_actual_starts.append(actual_start)
+        if raw_actual_end is not None:
+            all_recorded_ends.append(raw_actual_end)
         if actual_end is not None:
-            all_actual_ends.append(actual_end)
+            all_completed_ends.append(actual_end)
             completed_ops_count += 1
 
         start_delay = (
@@ -426,7 +430,7 @@ def compute_plan_vs_actual_report(
             unavailable_reason=None,
         )
 
-    period_candidates = [*all_planned_starts, *all_planned_ends, *all_actual_starts, *all_actual_ends]
+    period_candidates = [*all_planned_starts, *all_planned_ends, *all_actual_starts, *all_recorded_ends]
     period_start = min(period_candidates) if period_candidates else None
     period_end = max(period_candidates) if period_candidates else None
     planned_makespan = (
@@ -435,8 +439,8 @@ def compute_plan_vs_actual_report(
         else None
     )
     actual_makespan = (
-        round((max(all_actual_ends) - min(all_actual_starts)).total_seconds() / 60.0)
-        if all_actual_starts and all_actual_ends
+        round((max(all_completed_ends) - min(all_actual_starts)).total_seconds() / 60.0)
+        if all_actual_starts and all_completed_ends
         else None
     )
 

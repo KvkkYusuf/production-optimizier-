@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
@@ -13,7 +14,15 @@ from typing import Any, Literal
 
 ALLOWED_TELEMETRY_QUALITY_CODES = frozenset({"good", "uncertain", "bad", "stale"})
 ALLOWED_TELEMETRY_SOURCES = frozenset(
-    {"gateway_http", "edge_gateway", "mes_feed", "scada_readonly", "manual"}
+    {
+        "gateway_http",
+        "edge_gateway",
+        "mes_feed",
+        "scada_readonly",
+        "opc_ua_gateway",
+        "mqtt_gateway",
+        "manual",
+    }
 )
 ALLOWED_TELEMETRY_EVENT_TYPES = frozenset(
     {
@@ -24,6 +33,16 @@ ALLOWED_TELEMETRY_EVENT_TYPES = frozenset(
         "downtime_signal",
         "heartbeat",
     }
+)
+REQUIRED_VALUE_EVENT_TYPES = frozenset({"speed_reading", "counter_tick", "energy_kwh"})
+MAX_RAW_PAYLOAD_BYTES = 8192
+FORBIDDEN_PAYLOAD_KEY_FRAGMENTS = (
+    "password",
+    "secret",
+    "token",
+    "api_key",
+    "authorization",
+    "credential",
 )
 
 
@@ -39,6 +58,8 @@ class TelemetryRecordInput:
     event_value: Decimal | None = None
     unit: str | None = None
     raw_payload: dict[str, Any] | None = None
+    gateway_id: str | None = None
+    sequence_no: int | None = None
 
 
 @dataclass(frozen=True)
@@ -120,6 +141,33 @@ class ReconciliationReport:
     diffs: tuple[ReconciliationDiffItem, ...]
 
 
+@dataclass(frozen=True)
+class TelemetryHealthSummary:
+    """Aggregated freshness counts for active machines at a site."""
+
+    total_machines: int
+    fresh_count: int
+    stale_count: int
+    bad_quality_count: int
+    no_telemetry_count: int
+
+
+def _find_forbidden_payload_keys(obj: Any) -> list[str]:
+    """Recursively detect credential/secret-like key names without exposing values."""
+    hits: list[str] = []
+    if isinstance(obj, Mapping):
+        for key, val in obj.items():
+            key_str = str(key)
+            key_lower = key_str.lower()
+            if any(frag in key_lower for frag in FORBIDDEN_PAYLOAD_KEY_FRAGMENTS):
+                hits.append(key_str)
+            hits.extend(_find_forbidden_payload_keys(val))
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            hits.extend(_find_forbidden_payload_keys(item))
+    return hits
+
+
 def validate_telemetry_record(
     record: TelemetryRecordInput,
     *,
@@ -145,11 +193,44 @@ def validate_telemetry_record(
         if occ_utc > now_utc + timedelta(minutes=max_future_skew_minutes):
             reasons.append("occurred_at exceeds allowed future clock skew.")
 
+    if record.event_type in REQUIRED_VALUE_EVENT_TYPES:
+        if record.event_value is None:
+            reasons.append(
+                f"event_value is required for measurement event_type '{record.event_type}'."
+            )
+        if record.unit is None or not record.unit.strip():
+            reasons.append(f"unit is required for measurement event_type '{record.event_type}'.")
+
     if record.event_value is not None:
         if not record.event_value.is_finite():
             reasons.append("event_value must be finite.")
-        if record.unit is None or not record.unit.strip():
+        if (
+            record.unit is None or not record.unit.strip()
+        ) and record.event_type not in REQUIRED_VALUE_EVENT_TYPES:
             reasons.append("unit is required whenever event_value is provided.")
+
+    if record.gateway_id is not None:
+        stripped_gw = record.gateway_id.strip()
+        if not stripped_gw or len(stripped_gw) > 80:
+            reasons.append("gateway_id must be between 1 and 80 characters.")
+
+    if record.sequence_no is not None and (
+        isinstance(record.sequence_no, bool) or record.sequence_no < 0
+    ):
+        reasons.append("sequence_no must be a non-negative integer.")
+
+    if record.raw_payload is not None:
+        if _find_forbidden_payload_keys(record.raw_payload):
+            reasons.append("raw_payload contains forbidden credential/secret keys.")
+        try:
+            encoded = json.dumps(record.raw_payload, allow_nan=False).encode("utf-8")
+        except (TypeError, ValueError):
+            reasons.append("raw_payload must be valid JSON without NaN/Infinity values.")
+        else:
+            if len(encoded) > MAX_RAW_PAYLOAD_BYTES:
+                reasons.append(
+                    f"raw_payload exceeds maximum allowed size ({MAX_RAW_PAYLOAD_BYTES} bytes)."
+                )
 
     return reasons
 
@@ -205,6 +286,27 @@ def compute_machine_freshness(
     return results
 
 
+def summarize_machine_freshness(
+    rows: Sequence[MachineTelemetryFreshness],
+) -> TelemetryHealthSummary:
+    """Summarize freshness statuses across site machines."""
+    fresh = sum(1 for r in rows if r.freshness_status == "fresh")
+    stale = sum(1 for r in rows if r.freshness_status == "stale")
+    bad_quality = sum(1 for r in rows if r.freshness_status == "bad_quality")
+    no_telemetry = sum(1 for r in rows if r.freshness_status == "no_telemetry")
+    return TelemetryHealthSummary(
+        total_machines=len(rows),
+        fresh_count=fresh,
+        stale_count=stale,
+        bad_quality_count=bad_quality,
+        no_telemetry_count=no_telemetry,
+    )
+
+
+def _normalize_utc(dt: datetime) -> datetime:
+    return dt.astimezone(UTC) if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
 def reconcile_orders(
     external_orders: Sequence[ExternalOrderSnapshot],
     app_orders: Sequence[AppOrderSnapshot],
@@ -212,12 +314,49 @@ def reconcile_orders(
     due_tolerance_minutes: int = 60,
 ) -> ReconciliationReport:
     """Compare external ERP/MES order snapshots against app orders without mutating state."""
-    ext_map: dict[str, ExternalOrderSnapshot] = {
-        f"{o.order_no}:{o.product_code}": o for o in external_orders
-    }
-    app_map: dict[str, AppOrderSnapshot] = {
-        f"{o.order_no}:{o.product_code}": o for o in app_orders
-    }
+    ext_map: dict[str, ExternalOrderSnapshot] = {}
+    for ext_item in external_orders:
+        key = f"{ext_item.order_no}:{ext_item.product_code}"
+        ext_due = _normalize_utc(ext_item.requested_due_at_utc)
+        existing_ext = ext_map.get(key)
+        if existing_ext is None:
+            ext_map[key] = ExternalOrderSnapshot(
+                order_no=ext_item.order_no,
+                product_code=ext_item.product_code,
+                quantity=ext_item.quantity,
+                requested_due_at_utc=ext_due,
+                status=ext_item.status,
+            )
+        else:
+            ext_map[key] = ExternalOrderSnapshot(
+                order_no=existing_ext.order_no,
+                product_code=existing_ext.product_code,
+                quantity=existing_ext.quantity + ext_item.quantity,
+                requested_due_at_utc=min(existing_ext.requested_due_at_utc, ext_due),
+                status=existing_ext.status,
+            )
+
+    app_map: dict[str, AppOrderSnapshot] = {}
+    for app_item in app_orders:
+        key = f"{app_item.order_no}:{app_item.product_code}"
+        app_due = _normalize_utc(app_item.requested_due_at_utc)
+        existing_app = app_map.get(key)
+        if existing_app is None:
+            app_map[key] = AppOrderSnapshot(
+                order_no=app_item.order_no,
+                product_code=app_item.product_code,
+                quantity=app_item.quantity,
+                requested_due_at_utc=app_due,
+                status=app_item.status,
+            )
+        else:
+            app_map[key] = AppOrderSnapshot(
+                order_no=existing_app.order_no,
+                product_code=existing_app.product_code,
+                quantity=existing_app.quantity + app_item.quantity,
+                requested_due_at_utc=min(existing_app.requested_due_at_utc, app_due),
+                status=existing_app.status,
+            )
 
     diffs: list[ReconciliationDiffItem] = []
     matched = 0

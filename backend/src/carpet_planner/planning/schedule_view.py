@@ -70,6 +70,9 @@ class EnrichedAssignmentItem:
     tardiness_minutes: int
     is_late: bool
     status: str
+    standard_duration_minutes: int | None = None
+    predicted_duration_minutes: int | None = None
+    uncertainty_half_width_minutes: float | None = None
 
 
 @dataclass(frozen=True)
@@ -101,6 +104,24 @@ class PlanKpiSummary:
 
 
 @dataclass(frozen=True)
+class PlanMlPredictionSummary:
+    """ML duration accuracy, conformal uncertainty, and drift metadata attached to a plan."""
+
+    requested_mode: str
+    effective_mode: str
+    model_version_id: str | None
+    model_version_tag: str | None
+    baseline_mae_minutes: float | None
+    ml_mae_minutes: float | None
+    ml_rmse_minutes: float | None
+    mae_improvement_ratio: float | None
+    uncertainty_half_width_minutes: float | None
+    drift_status: str | None
+    drift_mae_ratio: float | None
+    fallback_reason: str | None
+
+
+@dataclass(frozen=True)
 class PlanScheduleView:
     """Complete plan schedule payload for Gantt chart, detail panel, and transparency notes."""
 
@@ -113,6 +134,7 @@ class PlanScheduleView:
     assignments: list[EnrichedAssignmentItem]
     constraints_applied: list[str]
     assumptions_and_warnings: list[str]
+    ml_prediction_summary: PlanMlPredictionSummary | None = None
 
 
 @dataclass(frozen=True)
@@ -262,10 +284,69 @@ def _resolve_plan_user_names(db: Session, plan: ProductionPlan) -> tuple[str | N
     )
 
 
+def _parse_ml_prediction_summary(plan: ProductionPlan) -> tuple[PlanMlPredictionSummary, dict[str, dict[str, float]]]:
+    obj_cfg = dict(plan.objective_config or {})
+    raw_ml = obj_cfg.get("ml_duration")
+    if not isinstance(raw_ml, dict):
+        return (
+            PlanMlPredictionSummary(
+                requested_mode="standard_rates",
+                effective_mode="standard_rates",
+                model_version_id=None,
+                model_version_tag=None,
+                baseline_mae_minutes=None,
+                ml_mae_minutes=None,
+                ml_rmse_minutes=None,
+                mae_improvement_ratio=None,
+                uncertainty_half_width_minutes=None,
+                drift_status=None,
+                drift_mae_ratio=None,
+                fallback_reason=None,
+            ),
+            {},
+        )
+
+    def _opt_float(key: str) -> float | None:
+        val = raw_ml.get(key)
+        return float(val) if isinstance(val, int | float) and not isinstance(val, bool) else None
+
+    def _opt_str(key: str) -> str | None:
+        val = raw_ml.get(key)
+        return str(val) if isinstance(val, str) and val else None
+
+    raw_estimates = raw_ml.get("assignment_estimates")
+    estimates: dict[str, dict[str, float]] = {}
+    if isinstance(raw_estimates, dict):
+        for k, v in raw_estimates.items():
+            if isinstance(k, str) and isinstance(v, dict):
+                estimates[k] = {
+                    str(ek): float(ev)
+                    for ek, ev in v.items()
+                    if isinstance(ev, int | float) and not isinstance(ev, bool)
+                }
+
+    summary = PlanMlPredictionSummary(
+        requested_mode=str(raw_ml.get("requested_mode") or "standard_rates"),
+        effective_mode=str(raw_ml.get("effective_mode") or "standard_rates"),
+        model_version_id=_opt_str("model_version_id"),
+        model_version_tag=_opt_str("model_version_tag"),
+        baseline_mae_minutes=_opt_float("baseline_mae_minutes"),
+        ml_mae_minutes=_opt_float("ml_mae_minutes"),
+        ml_rmse_minutes=_opt_float("ml_rmse_minutes"),
+        mae_improvement_ratio=_opt_float("mae_improvement_ratio"),
+        uncertainty_half_width_minutes=_opt_float("uncertainty_half_width_minutes"),
+        drift_status=_opt_str("drift_status"),
+        drift_mae_ratio=_opt_float("drift_mae_ratio"),
+        fallback_reason=_opt_str("fallback_reason"),
+    )
+    return summary, estimates
+
+
 def _describe_constraints_and_warnings(
     plan: ProductionPlan,
     *,
     assignment_count: int,
+    ml_summary: PlanMlPredictionSummary,
 ) -> tuple[list[str], list[str]]:
     obj_cfg = dict(plan.objective_config or {})
     mode = str(obj_cfg.get("objective_mode") or "tardiness_first")
@@ -282,9 +363,40 @@ def _describe_constraints_and_warnings(
         mode_labels.get(mode, mode_labels["tardiness_first"]),
     ]
 
-    warnings: list[str] = [
-        "Plan süreleri ana veri standart makine hızları ve geçiş süreleri ile deterministik olarak hesaplanır.",
-    ]
+    warnings: list[str] = []
+    if ml_summary.effective_mode == "ml_duration_model":
+        tag = ml_summary.model_version_tag or "ridge"
+        ml_mae = (
+            f"{ml_summary.ml_mae_minutes:.2f} dk"
+            if ml_summary.ml_mae_minutes is not None
+            else "—"
+        )
+        base_mae = (
+            f"{ml_summary.baseline_mae_minutes:.2f} dk"
+            if ml_summary.baseline_mae_minutes is not None
+            else "—"
+        )
+        hw = (
+            f"±{ml_summary.uncertainty_half_width_minutes:.2f} dk"
+            if ml_summary.uncertainty_half_width_minutes is not None
+            else "—"
+        )
+        warnings.append(
+            f"İşlem süreleri aktif ML modeli ({tag}) ile tahmin edildi "
+            f"(Holdout MAE: {ml_mae}, Baz MAE: {base_mae}, Konformal belirsizlik: {hw})."
+        )
+        if ml_summary.drift_status in ("warning", "drift_detected"):
+            warnings.append(
+                f"ML model drift uyarısı ({ml_summary.drift_status}); "
+                "gerçekleşen süre sapması yeniden eğitim gerektirebilir."
+            )
+    else:
+        warnings.append(
+            "Plan süreleri ana veri standart makine hızları ve geçiş süreleri ile deterministik olarak hesaplanır."
+        )
+        if ml_summary.fallback_reason:
+            warnings.append(f"ML fallback bilgisi: {ml_summary.fallback_reason}")
+
     if plan.status == PlanStatus.DRAFT.value:
         warnings.append(
             "Bu plan henüz Taslak durumundadır; üretim müdürü onayı ve aktivasyon olmadan sahada aktif plan olmaz."
@@ -358,6 +470,7 @@ def build_plan_schedule_view(
         tardiness = max(0, math.ceil((completed_at - due_at).total_seconds() / 60))
         order_tardiness[oid] = tardiness
 
+    ml_summary, assignment_estimates = _parse_ml_prediction_summary(plan)
     assignments: list[EnrichedAssignmentItem] = []
     machine_buckets: dict[uuid.UUID, _MachineBucket] = {}
     total_setup_minutes = 0
@@ -374,6 +487,15 @@ def build_plan_schedule_view(
         total_processing_minutes += max(0, duration_minutes - assignment.setup_minutes)
         if max_end_at is None or assignment.ends_at > max_end_at:
             max_end_at = assignment.ends_at
+
+        est = assignment_estimates.get(str(assignment.id))
+        std_dur = round(est["standard_minutes"]) if est and "standard_minutes" in est else None
+        pred_dur = round(est["predicted_minutes"]) if est and "predicted_minutes" in est else None
+        unc_hw = (
+            float(est["uncertainty_half_width_minutes"])
+            if est and "uncertainty_half_width_minutes" in est
+            else None
+        )
 
         assignments.append(
             EnrichedAssignmentItem(
@@ -406,6 +528,9 @@ def build_plan_schedule_view(
                 tardiness_minutes=tardiness_minutes,
                 is_late=is_late,
                 status=assignment.status,
+                standard_duration_minutes=std_dur,
+                predicted_duration_minutes=pred_dur,
+                uncertainty_half_width_minutes=unc_hw,
             )
         )
 
@@ -459,7 +584,9 @@ def build_plan_schedule_view(
         total_processing_minutes=total_processing_minutes,
         makespan_minutes=makespan_minutes,
     )
-    constraints, warnings = _describe_constraints_and_warnings(plan, assignment_count=len(assignments))
+    constraints, warnings = _describe_constraints_and_warnings(
+        plan, assignment_count=len(assignments), ml_summary=ml_summary
+    )
 
     return PlanScheduleView(
         plan=plan,
@@ -471,6 +598,7 @@ def build_plan_schedule_view(
         assignments=assignments,
         constraints_applied=constraints,
         assumptions_and_warnings=warnings,
+        ml_prediction_summary=ml_summary,
     )
 
 
@@ -654,20 +782,33 @@ def restore_plan_as_draft(
             .order_by(PlanAssignment.starts_at.asc())
         )
     )
+    cloned_pairs: list[tuple[uuid.UUID, PlanAssignment]] = []
     for row in source_assignments:
-        db.add(
-            PlanAssignment(
-                plan_id=new_draft.id,
-                order_line_id=row.order_line_id,
-                product_operation_id=row.product_operation_id,
-                machine_id=row.machine_id,
-                assigned_quantity=row.assigned_quantity,
-                starts_at=row.starts_at,
-                ends_at=row.ends_at,
-                setup_minutes=row.setup_minutes,
-                status="planned",
-            )
+        cloned_row = PlanAssignment(
+            plan_id=new_draft.id,
+            order_line_id=row.order_line_id,
+            product_operation_id=row.product_operation_id,
+            machine_id=row.machine_id,
+            assigned_quantity=row.assigned_quantity,
+            starts_at=row.starts_at,
+            ends_at=row.ends_at,
+            setup_minutes=row.setup_minutes,
+            status="planned",
         )
+        db.add(cloned_row)
+        cloned_pairs.append((row.id, cloned_row))
+
+    raw_ml = restored_config.get("ml_duration")
+    if isinstance(raw_ml, dict) and isinstance(raw_ml.get("assignment_estimates"), dict):
+        db.flush()
+        old_est = raw_ml["assignment_estimates"]
+        rekeyed_est = {
+            str(cloned_row.id): old_est[str(old_id)]
+            for old_id, cloned_row in cloned_pairs
+            if str(old_id) in old_est
+        }
+        restored_config["ml_duration"] = {**raw_ml, "assignment_estimates": rekeyed_est}
+        new_draft.objective_config = restored_config
 
     record_audit_event(
         db,

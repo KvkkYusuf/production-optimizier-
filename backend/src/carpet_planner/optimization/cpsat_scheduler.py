@@ -25,11 +25,12 @@ from carpet_planner.planning.schedule import (
     ScheduleConfig,
     ScheduledOperation,
     SchedulePlan,
+    build_duration_override_lookup,
     build_machine_calendars,
     build_schedule_plan,
-    compute_processing_minutes,
     compute_setup_minutes,
     priority_weight,
+    resolve_processing_minutes,
     verify_schedule,
 )
 
@@ -211,6 +212,7 @@ def _complete_downstream_stages(
     transition_lookup: dict[tuple[str, str, str], int],
 ) -> SchedulePlan:
     plan_start = config.plan_start_utc.astimezone(UTC)
+    override_lookup = build_duration_override_lookup(dataset)
     all_ops = list(stage1_ops)
     prev_step_end_min = {op.order_no: op.end_minute for op in stage1_ops}
     machine_free_min: dict[str, int] = {m: 0 for m in calendars}
@@ -290,7 +292,14 @@ def _complete_downstream_stages(
                     cap_cand.setup_minutes,
                     transition_lookup,
                 )
-                pm = compute_processing_minutes(order_c.quantity, cap_cand.rate_per_hour)
+                pm = resolve_processing_minutes(
+                    order_c.order_no,
+                    step_c.sequence_no,
+                    cap_cand.machine_code,
+                    order_c.quantity,
+                    cap_cand.rate_per_hour,
+                    override_lookup,
+                )
                 ss = cal.next_working_minute(max(machine_free_min[cap_cand.machine_code], ready_min))
                 se = cal.advance_working_minutes(ss, sm)
                 ps = cal.next_working_minute(se)
@@ -347,6 +356,7 @@ def _solve_stage1_warm_start(
     orders = sorted(dataset.orders, key=lambda o: o.order_no)
     if len(orders) < 6 or stage1_time < 1.0:
         return None
+    override_lookup = build_duration_override_lookup(dataset)
 
     stage1_machines = sorted(
         {
@@ -379,6 +389,7 @@ def _solve_stage1_warm_start(
     wall_horizon = ref_intervals[-1].end_minute
 
     model = cp_model.CpModel()
+    override_lookup = build_duration_override_lookup(dataset)
     proc_start = [model.new_int_var(0, total_work - 1, f"s1_s_{i}") for i in range(len(orders))]
     proc_end = [model.new_int_var(1, total_work, f"s1_e_{i}") for i in range(len(orders))]
     wall_end = [model.new_int_var(1, wall_horizon, f"s1_we_{i}") for i in range(len(orders))]
@@ -426,7 +437,15 @@ def _solve_stage1_warm_start(
         for i in ok:
             x_var = model.new_bool_var(f"s1_x_{i}_{m_code}")
             used[i].append(x_var)
-            dur = compute_processing_minutes(orders[i].quantity, cap_m[i].rate_per_hour)
+            step1_o = routings_by_product[orders[i].product_code][0]
+            dur = resolve_processing_minutes(
+                orders[i].order_no,
+                step1_o.sequence_no,
+                m_code,
+                orders[i].quantity,
+                cap_m[i].rate_per_hour,
+                override_lookup,
+            )
             model.add(proc_end[i] == proc_start[i] + dur).only_enforce_if(x_var)
             first_lit = model.new_bool_var(f"s1_f_{m_code}_{i}")
             last_lit = model.new_bool_var(f"s1_l_{m_code}_{i}")
@@ -470,7 +489,15 @@ def _solve_stage1_warm_start(
             ]
             if later_caps:
                 min_step_dur = min(
-                    c.setup_minutes + compute_processing_minutes(order_obj.quantity, c.rate_per_hour)
+                    c.setup_minutes
+                    + resolve_processing_minutes(
+                        order_obj.order_no,
+                        step_later.sequence_no,
+                        c.machine_code,
+                        order_obj.quantity,
+                        c.rate_per_hour,
+                        override_lookup,
+                    )
                     for c in later_caps
                 )
                 downstream_min += step_later.min_wait_minutes + min_step_dur
@@ -547,7 +574,14 @@ def _solve_stage1_warm_start(
             )
             curr_pc = product_by_code[order_obj.product_code].pattern_color_key
             sm = compute_setup_minutes(m_code, last_pc, curr_pc, cap_item.setup_minutes, transition_lookup)
-            pm = compute_processing_minutes(order_obj.quantity, cap_item.rate_per_hour)
+            pm = resolve_processing_minutes(
+                order_obj.order_no,
+                step1.sequence_no,
+                m_code,
+                order_obj.quantity,
+                cap_item.rate_per_hour,
+                override_lookup,
+            )
             ss = cal.next_working_minute(free)
             se = cal.advance_working_minutes(ss, sm)
             ps = cal.next_working_minute(se)
@@ -713,6 +747,7 @@ def solve_cpsat(
             op_index_by_key[(order.order_no, routing_step.sequence_no)] = op_idx
 
     model = cp_model.CpModel()
+    override_lookup = build_duration_override_lookup(dataset)
     op_setup_start: list[cp_model.IntVar] = [
         model.new_int_var(0, horizon_minutes, f"op_ss_{idx}") for idx in range(len(ops))
     ]
@@ -740,7 +775,14 @@ def solve_cpsat(
             if tables.total_work <= 0:
                 continue
 
-            proc_min = compute_processing_minutes(order_obj.quantity, cap_item.rate_per_hour)
+            proc_min = resolve_processing_minutes(
+                order_obj.order_no,
+                step_obj.sequence_no,
+                m_code,
+                order_obj.quantity,
+                cap_item.rate_per_hour,
+                override_lookup,
+            )
             if m_code in transition_machines:
                 possible_setups = [cap_item.setup_minutes]
                 for other_order, other_step in ops:

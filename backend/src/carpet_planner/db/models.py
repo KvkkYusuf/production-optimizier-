@@ -807,3 +807,150 @@ class AuditLog(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=_NOW_DEFAULT
     )
+
+
+class MlModelVersion(Base):
+    __tablename__ = "ml_model_versions"
+    __table_args__ = (
+        UniqueConstraint(
+            "site_id",
+            "model_type",
+            "version_no",
+            name="uq_ml_model_versions_site_type_ver",
+        ),
+        CheckConstraint(
+            "status IN ('candidate','active','archived','rejected')",
+            name="ml_model_versions_status",
+        ),
+        ForeignKeyConstraint(
+            ["company_id", "site_id"],
+            ["sites.company_id", "sites.id"],
+            name="fk_ml_model_versions_company_site",
+        ),
+        Index(
+            "uq_active_ml_model",
+            "site_id",
+            "model_type",
+            unique=True,
+            postgresql_where=text("status = 'active'"),
+        ),
+        Index(
+            "idx_ml_model_versions_site_type_time",
+            "site_id",
+            "model_type",
+            text("trained_at DESC"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), primary_key=True, server_default=_UUID_PK_DEFAULT
+    )
+    company_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("companies.id"), nullable=False
+    )
+    site_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("sites.id"), nullable=False
+    )
+    model_type: Mapped[str] = mapped_column(
+        String(40), nullable=False, server_default=text("'duration_estimator'")
+    )
+    algorithm: Mapped[str] = mapped_column(
+        String(40), nullable=False, server_default=text("'ridge'")
+    )
+    version_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    version_tag: Mapped[str] = mapped_column(String(60), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(30), nullable=False, server_default=text("'candidate'")
+    )
+    model_beats_baseline: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
+    feature_names: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    training_config: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    readiness_summary: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    metrics_summary: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    artifact_payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    trained_by: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("users.id"), nullable=True
+    )
+    trained_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=_NOW_DEFAULT
+    )
+    promoted_by: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("users.id"), nullable=True
+    )
+    promoted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class RescheduleEvent(Base):
+    __tablename__ = "reschedule_events"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["company_id", "site_id"],
+            ["sites.company_id", "sites.id"],
+            name="fk_reschedule_events_company_site",
+        ),
+        CheckConstraint(
+            "event_type IN ('breakdown','maintenance','planned_stop','blocked',"
+            "'urgent_order','material_delay','shift_change','speed_deviation')",
+            name="reschedule_events_type",
+        ),
+        CheckConstraint(
+            "severity IN ('low','medium','high','critical')",
+            name="reschedule_events_severity",
+        ),
+        CheckConstraint(
+            "status IN ('open','rescheduled','dismissed')",
+            name="reschedule_events_status",
+        ),
+        CheckConstraint(
+            "ends_at IS NULL OR ends_at > occurred_at",
+            name="reschedule_events_range",
+        ),
+        Index("idx_reschedule_events_site_time", "site_id", text("occurred_at DESC")),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), primary_key=True, server_default=_UUID_PK_DEFAULT
+    )
+    company_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("companies.id"), nullable=False
+    )
+    site_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("sites.id"), nullable=False
+    )
+    machine_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("machines.id", ondelete="SET NULL"), nullable=True
+    )
+    order_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("orders.id", ondelete="SET NULL"), nullable=True
+    )
+    base_plan_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("production_plans.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    draft_plan_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("production_plans.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    event_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    severity: Mapped[str] = mapped_column(
+        String(20), nullable=False, server_default=text("'medium'")
+    )
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, server_default=text("'open'")
+    )
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    summary: Mapped[str] = mapped_column(String(300), nullable=False)
+    details: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("users.id"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=_NOW_DEFAULT
+    )

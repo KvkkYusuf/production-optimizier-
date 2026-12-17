@@ -2,8 +2,10 @@ import { type FormEvent, useEffect, useState } from "react";
 import {
   cancelOptimizationRun,
   enqueueOptimizationRun,
+  fetchMlModels,
   fetchOrders,
   PilotApiError,
+  type MlModelVersionDto,
   type OptimizationRunDto,
   type OrderDto,
 } from "../../api/pilotClient";
@@ -22,6 +24,7 @@ export interface PilotOptimizationPanelProps {
 
 type ObjectiveMode = "tardiness_first" | "balanced" | "makespan_first";
 type OrderScope = "all" | "selected";
+type DurationSource = "standard_rates" | "ml_if_available";
 
 export function PilotOptimizationPanel({
   siteId,
@@ -43,6 +46,10 @@ export function PilotOptimizationPanel({
   const [loadingOrders, setLoadingOrders] = useState<boolean>(false);
   const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
   const [includeDowntime, setIncludeDowntime] = useState<boolean>(true);
+  const [durationSource, setDurationSource] = useState<DurationSource>("standard_rates");
+  const [activeMlModel, setActiveMlModel] = useState<MlModelVersionDto | null>(null);
+  const [loadingMlStatus, setLoadingMlStatus] = useState<boolean>(false);
+  const [mlProbeDone, setMlProbeDone] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [busyRunId, setBusyRunId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -55,7 +62,27 @@ export function PilotOptimizationPanel({
     setOrders([]);
     setSelectedOrderIds([]);
     setOrderScope("all");
+    setDurationSource("standard_rates");
+    setActiveMlModel(null);
+    setMlProbeDone(false);
   }, [siteId]);
+
+  const handleDurationSourceChange = async (nextSource: DurationSource) => {
+    setDurationSource(nextSource);
+    if (nextSource !== "ml_if_available") {
+      return;
+    }
+    setLoadingMlStatus(true);
+    try {
+      const models = await fetchMlModels(siteId, baseUrl);
+      setActiveMlModel(models.find((m) => m.status === "active") ?? null);
+    } catch {
+      setActiveMlModel(null);
+    } finally {
+      setLoadingMlStatus(false);
+      setMlProbeDone(true);
+    }
+  };
 
   const handleOrderScopeChange = async (nextScope: OrderScope) => {
     setOrderScope(nextScope);
@@ -103,6 +130,7 @@ export function PilotOptimizationPanel({
           max_time_seconds: maxTimeSeconds,
           include_downtime: includeDowntime,
           objective_config: { objective_mode: objectiveMode },
+          duration_source: durationSource,
         },
         csrfToken,
         baseUrl,
@@ -211,7 +239,46 @@ export function PilotOptimizationPanel({
                 <option value="selected">Seçili Siparişler</option>
               </select>
             </div>
+            <div className="pilot-field">
+              <label htmlFor="opt-duration-source">Süre Tahmin Kaynağı</label>
+              <select
+                id="opt-duration-source"
+                value={durationSource}
+                onChange={(e) => void handleDurationSourceChange(e.target.value as DurationSource)}
+                disabled={submitting}
+              >
+                <option value="standard_rates">Standart Makine Hızları (Varsayılan)</option>
+                <option value="ml_if_available">
+                  Aktif ML Süre Modeli (Yoksa Standart Hıza Düş)
+                </option>
+              </select>
+            </div>
           </div>
+
+          {durationSource === "ml_if_available" && (
+            <div className="pilot-transparency-box" role="status">
+              {loadingMlStatus ? (
+                <span className="muted">Aktif ML model durumu kontrol ediliyor...</span>
+              ) : activeMlModel ? (
+                <span>
+                  Aktif ML Modeli: <strong>{activeMlModel.version_tag}</strong> • ML MAE:{" "}
+                  <strong>
+                    {activeMlModel.ml_test_metrics?.mae_minutes.toFixed(2) ?? "—"} dk
+                  </strong>{" "}
+                  • Konformal Belirsizlik:{" "}
+                  <strong>
+                    ±{activeMlModel.uncertainty_half_width_minutes?.toFixed(2) ?? "—"} dk
+                  </strong>{" "}
+                  • Drift: <strong>{activeMlModel.drift.status}</strong>
+                </span>
+              ) : mlProbeDone ? (
+                <span>
+                  Uyarı: Bu tesis için aktif ML modeli bulunamadı. Çalıştırma otomatik olarak
+                  standart makine hızlarına geri dönecektir.
+                </span>
+              ) : null}
+            </div>
+          )}
 
           {orderScope === "selected" && (
             <div className="pilot-order-scope">

@@ -17,6 +17,7 @@ from carpet_planner.api.integration_schemas import (
     ReconciliationDiffResponse,
     ReconciliationReportResponse,
     RejectedTelemetryItemResponse,
+    SiteIntegrationHealthResponse,
     TelemetryBatchIngestRequest,
     TelemetryBatchIngestResponse,
 )
@@ -29,6 +30,7 @@ from carpet_planner.integrations.telemetry_reconciliation import (
 )
 from carpet_planner.integrations.telemetry_service import (
     TelemetryValidationError,
+    get_site_integration_health,
     get_site_telemetry_freshness,
     ingest_telemetry_batch,
     list_site_machine_events,
@@ -97,6 +99,8 @@ def post_telemetry_batch(
             event_value=ev.event_value,
             unit=ev.unit,
             raw_payload=ev.raw_payload,
+            gateway_id=ev.gateway_id.strip() if ev.gateway_id is not None else None,
+            sequence_no=ev.sequence_no,
         )
         for ev in payload.events
     ]
@@ -195,6 +199,41 @@ def get_telemetry_freshness(
         )
         for row in rows
     ]
+
+
+@router.get(
+    "/sites/{site_id}/health",
+    response_model=SiteIntegrationHealthResponse,
+)
+def get_integration_health(
+    site_id: uuid.UUID,
+    principal: CurrentPrincipal,
+    db: DbSession,
+    stale_after_minutes: Annotated[int, Query(ge=1, le=1440)] = 15,
+) -> SiteIntegrationHealthResponse:
+    """Return read-only OT protocol metadata and machine telemetry freshness summary."""
+    try:
+        health = get_site_integration_health(
+            db,
+            principal=principal,
+            site_id=site_id,
+            stale_after_minutes=stale_after_minutes,
+        )
+    except (AuthorizationError, NotFoundError, TelemetryValidationError) as exc:
+        _handle_domain_error(exc)
+
+    return SiteIntegrationHealthResponse(
+        site_id=health.site_id,
+        protocol_mode=health.protocol_mode,
+        mqtt_topic_template=health.mqtt_topic_template,
+        supported_sources=list(health.supported_sources),
+        stale_after_minutes=health.stale_after_minutes,
+        total_machines=health.total_machines,
+        fresh_count=health.fresh_count,
+        stale_count=health.stale_count,
+        bad_quality_count=health.bad_quality_count,
+        no_telemetry_count=health.no_telemetry_count,
+    )
 
 
 @router.post(
