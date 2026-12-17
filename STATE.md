@@ -1,14 +1,14 @@
 # Durum (en fazla 30 satır)
-- Aktif kart: S5.1 / Faz 1 Keşif (Pilot fabrika verisi & görüşme bekleniyor; PHASE_01_DISCOVERY_DATA ve fiziksel OT envanter kutuları fabrika teyidine kadar açık)
-- Son tamamlanan: Faz 9 (`PHASE_09_DYNAMIC_RESCHEDULING.md`) yazılımsal kapanışı — `reschedule_events` (0003 migration), tetikleyici motoru, kısmi ilerleme kalan süre hesabı, acil sipariş ekleme, sapma cezası, görsel diff, maliyet etkisi ve karar geçmişi
-- Önceki tamamlananlar: Faz 8 (`PHASE_08_INTEGRATIONS.md`) + Faz 7 (`PHASE_07_PREDICTION.md`)
+- Aktif kart: S5.1 / Faz 1 Keşif & Pilot Saha Hazırlığı (Pilot fabrika görüşmesi, saha verisi `S5.2` ve canlı pilot değerlendirmesi `S5.3` bekleniyor)
+- Son tamamlanan: Faz 10 (`PHASE_10_PILOT_HARDENING.md`) teknik sertleştirme kapanışı — `0004_pilot_feedback_baselines` migration, `Idempotency-Key` + worker retry/reclaim, `security_posture` + TLS/CORS koruması, operasyonel alarmlar + son 5xx hata takibi, öneri modu yönetişimi, pilot geri bildirim/UAT ve baz-vs-pilot KPI değerlendirmesi, DR/rollback/UAT runbook'ları
+- Önceki tamamlananlar: Faz 9 (`PHASE_09_DYNAMIC_RESCHEDULING.md`), Faz 8 (`PHASE_08_INTEGRATIONS.md`), Faz 7 (`PHASE_07_PREDICTION.md`)
 - Bekleyen karar: yok (ADR-001/002/003 kabul edildi)
 - Gerçek fabrika verisi: yok (S5.1 anlaşma + gerçek CSV/Excel + OT saha envanteri bekleniyor)
-- Son PostgreSQL 17 doğrulaması (Docker ephemeral, güncel oturum):
-  - `pytest backend/tests` (tüm paket: Faz 5–9 + `0003_reschedule_events` migration + `test_db_rescheduling_pg.py` dahil): **143 passed, 0 skipped**
-  - `scripts/backup_restore_drill.py` -> `status: passed` (31 tablo, 77903 B, 7.438s; önceki oturum)
+- Son PostgreSQL 17 doğrulaması (Docker ephemeral `postgres:17-alpine`, güncel oturum):
+  - `pytest backend/tests -q` (tüm paket: Faz 5–10 + `0004_pilot_feedback_baselines` + retry/idempotency + ops/pilot API): **148 passed, 0 skipped**
+  - `scripts/backup_restore_drill.py` -> `status: "passed"` (`0004_pilot_feedback_baselines`, 35 tablo, `100826 B`, `7.11 s`)
 - Son sentetik SLO kıyaslaması (`scripts/benchmark_pilot_slo.py`, gerçek fabrika KPI'sı değildir):
-  - 40 eşzamanlı okuma isteği: `p95=47.129 ms`, `0` hata; CP-SAT 12 sentetik sipariş: `OPTIMAL` `1.569 s`, `0.305 MiB`
+  - 40 eşzamanlı okuma: `p95=55.507 ms`, `262.93 req/s`, `0` hata; PG 17 probu (30x): `p95=0.998 ms`, `0` hata; CP-SAT 12 sentetik sipariş: `OPTIMAL` `1.133 s` (`cpu=5.672 s`, `0.285 MiB`)
 - Son tam paket kontrolü (sandboxed):
-  - Backend: `pytest` -> **110 passed, 33 skipped** (`TEST_DATABASE_URL` olmadan); `ruff` -> All checks passed!; `mypy src` -> 0 issues (84 files)
+  - Backend: `pytest` -> **113 passed, 35 skipped** (`TEST_DATABASE_URL` olmadan); `ruff` -> `All checks passed!`; `mypy src` -> `0 issues` (86 dosya)
   - Frontend: `npm run typecheck`, `npm run test` (**18 passed** / 3 dosya), `npm run build` (55 modül temiz)

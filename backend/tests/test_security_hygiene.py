@@ -52,6 +52,7 @@ def test_compliance_documentation_suite_present_and_non_empty() -> None:
         "PILOT_DATA_PROCESSING_AGREEMENT_TEMPLATE.md",
         "BACKUP_RESTORE_AND_INCIDENT_RUNBOOK.md",
         "PILOT_READINESS_CHECKLIST.md",
+        "PILOT_UAT_AND_TRAINING_GUIDE.md",
     )
     for filename in expected:
         doc = COMPLIANCE_DIR / filename

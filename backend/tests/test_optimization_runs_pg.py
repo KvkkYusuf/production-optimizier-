@@ -737,3 +737,87 @@ def test_optimization_incomplete_data_reauth_cancel_and_tenant_isolation(
             ).status_code
             == 403
         )
+
+
+def test_optimization_idempotency_and_worker_retry_recovery_pg(
+    pg_factory: sessionmaker[Session],
+    world: OptWorld,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from carpet_planner.worker import optimization_worker as worker_mod
+
+    rec_queue = RecordingOptimizationQueue()
+    with _client(pg_factory, queue=rec_queue) as planner_client:
+        p_csrf = _login(planner_client, "planner@a.example")
+        payload = {
+            "site_id": str(world.site_a1_id),
+            "plan_name": "Idem Pilot Plan",
+            "horizon_start": "2026-12-14T05:00:00Z",
+            "horizon_end": "2026-12-16T05:00:00Z",
+            "order_ids": [str(world.ord_a1_id)],
+        }
+        first = planner_client.post(
+            "/api/v1/optimization-runs",
+            json=payload,
+            headers={"X-CSRF-Token": p_csrf, "Idempotency-Key": "idem-key-001"},
+        )
+        assert first.status_code == 202
+        assert "X-Idempotent-Replay" not in first.headers
+        run_id = uuid.UUID(first.json()["id"])
+
+        # Same Idempotency-Key + same payload returns original run without re-enqueueing
+        replay = planner_client.post(
+            "/api/v1/optimization-runs",
+            json=payload,
+            headers={"X-CSRF-Token": p_csrf, "Idempotency-Key": "idem-key-001"},
+        )
+        assert replay.status_code == 202
+        assert replay.headers.get("X-Idempotent-Replay") == "true"
+        assert replay.json()["id"] == str(run_id)
+        assert rec_queue.enqueued_run_ids == [run_id]
+
+        # Same Idempotency-Key + different parameters -> 409 Conflict
+        conflict = planner_client.post(
+            "/api/v1/optimization-runs",
+            json={**payload, "plan_name": "Different Plan Name"},
+            headers={"X-CSRF-Token": p_csrf, "Idempotency-Key": "idem-key-001"},
+        )
+        assert conflict.status_code == 409
+
+    # Simulate transient worker crash on attempt 1 -> re-queued -> succeeds on attempt 2
+    real_solve = worker_mod.solve_cpsat
+    calls = {"n": 0}
+
+    def flaky_solve(*args: object, **kwargs: object) -> object:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("Transient solver worker interruption")
+        return real_solve(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(worker_mod, "solve_cpsat", flaky_solve)
+
+    with pytest.raises(RuntimeError, match="Transient"):
+        execute_optimization_run(pg_factory, run_id)
+
+    with pg_factory() as session:
+        queued_again = session.get(OptimizationRun, run_id)
+        assert queued_again is not None
+        assert queued_again.status == "queued"
+        assert queued_again.parameters["attempt_count"] == 1
+        assert queued_again.infeasibility_report is not None
+        assert queued_again.infeasibility_report["code"] == "TRANSIENT_WORKER_ERROR"
+
+    assert execute_optimization_run(pg_factory, run_id) == "optimal"
+    # Redelivering completed run is a safe idempotent no-op (no duplicate draft plan).
+    assert execute_optimization_run(pg_factory, run_id) == "optimal"
+
+    with pg_factory() as session:
+        done_run = session.get(OptimizationRun, run_id)
+        assert done_run is not None
+        assert done_run.parameters["attempt_count"] == 2
+        plans = list(
+            session.scalars(
+                select(ProductionPlan).where(ProductionPlan.site_id == world.site_a1_id)
+            )
+        )
+        assert len(plans) == 1

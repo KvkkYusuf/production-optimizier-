@@ -14,8 +14,13 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from carpet_planner.api.main import create_app
+from carpet_planner.auth.service import AuthSettings
 from carpet_planner.db.base import DbPoolConfig, create_db_engine
 from carpet_planner.integrations import load_demo_dataset
+from carpet_planner.observability.hardening import (
+    evaluate_operational_alerts,
+    evaluate_security_posture,
+)
 from carpet_planner.observability.metrics import (
     RuntimeMetricsCollector,
     compute_percentile,
@@ -112,10 +117,20 @@ def test_runtime_metrics_collector_bounds_and_structured_logs() -> None:
     assert snap.total_requests == 141
     assert snap.error_4xx == 1
     assert snap.error_5xx == 1
+    assert len(snap.recent_errors) == 1
+    assert snap.recent_errors[0].status_code == 500
+    assert snap.recent_errors[0].route_template == "/api/v1/demo/compare"
     assert snap.read_latency.sample_count == 3  # FIFO bounded at max_samples=3
     assert snap.write_latency.sample_count == 2
     assert snap.write_latency.max_ms == 250.0
     assert "__other__" in snap.per_route_counts
+
+    # Recent errors ring buffer stays bounded at 50 entries.
+    for idx in range(60):
+        collector.record("GET", f"/err/{idx}", 502, 1.0, request_id=f"req-{idx}")
+    bounded_snap = collector.snapshot()
+    assert len(bounded_snap.recent_errors) == 50
+    assert bounded_snap.recent_errors[-1].request_id == "req-59"
 
     log_line = format_structured_request_log(
         request_id="trace-1",
@@ -231,3 +246,65 @@ def test_benchmark_helpers_scale_and_evaluate_slos() -> None:
     )
     assert slo_fail["all_passed"] is False
     assert slo_fail["read_p95_under_500ms"] is False
+
+
+def test_auth_settings_production_enforces_https_allowed_origins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("SESSION_CSRF_SECRET", "prod-csrf-secret-at-least-32-chars")
+    monkeypatch.setenv("COOKIE_SECURE", "true")
+    monkeypatch.setenv("ALLOWED_ORIGINS", "http://insecure.example")
+
+    with pytest.raises(RuntimeError, match="https://"):
+        AuthSettings.from_env()
+
+    monkeypatch.setenv("ALLOWED_ORIGINS", "https://pilot.factory.example")
+    cfg = AuthSettings.from_env()
+    assert cfg.allowed_origins == ("https://pilot.factory.example",)
+
+
+def test_security_posture_and_operational_alerts_without_leaking_secrets() -> None:
+    secret_pw = "SuperSecretDbPassword!99"
+    weak_report = evaluate_security_posture(
+        app_env="production",
+        cookie_secure=False,
+        csrf_secret=b"change-me",
+        allowed_origins=("http://localhost:5173",),
+        database_url=f"postgresql+psycopg://app:{secret_pw}@db.internal:5432/carpet",
+        redis_url="redis://cache.internal:6379/0",
+    )
+    assert weak_report.overall_status == "fail"
+    serialized = " ".join(c.summary for c in weak_report.checks)
+    assert secret_pw not in serialized
+    assert "change-me" not in serialized
+
+    strong_report = evaluate_security_posture(
+        app_env="production",
+        cookie_secure=True,
+        csrf_secret=b"strong-32-byte-production-secret!!",
+        allowed_origins=("https://planner.example",),
+        database_url=f"postgresql+psycopg://app:{secret_pw}@db.internal:5432/carpet?sslmode=verify-full",
+        redis_url="rediss://cache.internal:6379/0",
+    )
+    assert strong_report.overall_status == "pass"
+
+    alerts = evaluate_operational_alerts(
+        http_error_5xx=2,
+        read_p95_ms=610.0,
+        write_p95_ms=800.0,
+        stale_running_runs_count=1,
+        recent_failed_runs_count=3,
+        drifted_ml_models_count=1,
+        stale_ot_machines_count=2,
+    )
+    codes = {a.code for a in alerts}
+    assert codes == {
+        "HTTP_5XX_ERRORS",
+        "READ_LATENCY_SLO_BREACH",
+        "WRITE_LATENCY_SLO_BREACH",
+        "STALE_OPTIMIZATION_RUNS",
+        "FAILED_OPTIMIZATION_RUNS",
+        "ML_DRIFT_DETECTED",
+        "OT_TELEMETRY_STALE",
+    }

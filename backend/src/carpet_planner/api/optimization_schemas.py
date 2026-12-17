@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime
 from decimal import Decimal
@@ -10,6 +11,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from carpet_planner.optimization.cpsat_scheduler import VALID_OBJECTIVE_MODES
+
+_IDEMPOTENCY_KEY_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
 
 class OptimizationRunCreateRequest(BaseModel):
@@ -27,11 +30,16 @@ class OptimizationRunCreateRequest(BaseModel):
     random_seed: int | None = Field(default=None, ge=0)
     objective_config: dict[str, Any] = Field(default_factory=dict)
     duration_source: Literal["standard_rates", "ml_if_available"] = "standard_rates"
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
 
     @model_validator(mode="after")
     def _validate_request(self) -> OptimizationRunCreateRequest:
         if not self.plan_name.strip():
             raise ValueError("plan_name must not be blank")
+        if self.idempotency_key is not None and not _IDEMPOTENCY_KEY_RE.fullmatch(
+            self.idempotency_key
+        ):
+            raise ValueError("idempotency_key contains unsupported characters")
         if self.horizon_start.tzinfo is None or self.horizon_start.utcoffset() is None:
             raise ValueError("horizon_start must include timezone")
         if self.horizon_end.tzinfo is None or self.horizon_end.utcoffset() is None:

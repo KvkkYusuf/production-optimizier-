@@ -381,8 +381,10 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
 
           {activeTab === "ops" && (
             <PilotOpsPanel
+              siteId={selectedSite.id}
               siteTimezone={selectedSite.timezone}
               permissions={session.user.permissions}
+              csrfToken={session.csrfToken}
               baseUrl={baseUrl}
             />
           )}

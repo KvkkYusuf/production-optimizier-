@@ -71,6 +71,11 @@ class AuthSettings:
             if raw_origins
             else ("http://localhost:5173", "http://127.0.0.1:5173")
         )
+        if app_env == "production" and (
+            not allowed_origins
+            or any(origin == "*" or not origin.startswith("https://") for origin in allowed_origins)
+        ):
+            raise RuntimeError("ALLOWED_ORIGINS must use https:// origins in production.")
 
         return cls(
             cookie_secure=cookie_secure,

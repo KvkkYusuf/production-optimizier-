@@ -1777,6 +1777,35 @@ export interface SloTargetsDto {
   solver_submission_ms: number;
 }
 
+export interface OperationalAlertDto {
+  code: string;
+  severity: "warning" | "critical";
+  title: string;
+  detail: string;
+  metric_value?: number | null;
+  threshold_value?: number | null;
+}
+
+export interface RecentErrorDto {
+  timestamp_utc: string;
+  request_id: string;
+  method: string;
+  route_template: string;
+  status_code: number;
+}
+
+export interface SecurityPostureCheckDto {
+  key: string;
+  status: "pass" | "warn" | "fail";
+  summary: string;
+}
+
+export interface SecurityPostureDto {
+  app_env: string;
+  overall_status: "pass" | "warn" | "fail";
+  checks: SecurityPostureCheckDto[];
+}
+
 export interface OpsMetricsDto {
   company_id: string;
   uptime_seconds: number;
@@ -1789,6 +1818,134 @@ export interface OpsMetricsDto {
   active_session_count: number;
   optimization_runs: OptimizationStatsDto;
   slo_targets: SloTargetsDto;
+  stale_running_runs_count?: number;
+  alerts?: OperationalAlertDto[];
+  recent_errors?: RecentErrorDto[];
+  security_posture?: SecurityPostureDto;
+}
+
+export interface ReclaimStaleRunsDto {
+  reclaimed_count: number;
+  runs: Array<{
+    run_id: string;
+    site_id: string;
+    new_status: string;
+    attempt_count: number;
+    max_attempts: number;
+  }>;
+}
+
+export type PilotFeedbackCategory =
+  | "plan_review"
+  | "operator_feedback"
+  | "uat_check"
+  | "data_quality"
+  | "usability"
+  | "incident";
+
+export type PilotFeedbackOutcome = "approved" | "needs_adjustment" | "blocked" | "note";
+
+export interface PilotFeedbackDto {
+  id: string;
+  site_id: string;
+  plan_id: string | null;
+  author_user_id: string;
+  author_name: string | null;
+  author_role: string;
+  category: PilotFeedbackCategory;
+  workflow_area: string;
+  outcome: PilotFeedbackOutcome;
+  rating: number | null;
+  summary: string;
+  details: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface PilotFeedbackCreateDto {
+  site_id: string;
+  plan_id?: string | null;
+  category: PilotFeedbackCategory;
+  workflow_area: string;
+  outcome: PilotFeedbackOutcome;
+  rating?: number | null;
+  summary: string;
+  details?: Record<string, unknown>;
+}
+
+export type KpiPeriodType = "baseline" | "pilot";
+export type KpiDataSource = "measured_factory" | "synthetic_demo";
+
+export interface PilotKpiSnapshotDto {
+  id: string;
+  site_id: string;
+  label: string;
+  period_type: KpiPeriodType;
+  data_source: KpiDataSource;
+  period_start: string;
+  period_end: string;
+  measurement_method: string;
+  on_time_delivery_ratio: string | null;
+  machine_utilization_ratio: string | null;
+  makespan_minutes: number | null;
+  overtime_minutes: number | null;
+  schedule_adherence_ratio: string | null;
+  scrap_rate_ratio: string | null;
+  energy_per_unit_kwh: string | null;
+  data_quality_notes: string | null;
+  recorded_by: string;
+  created_at: string;
+}
+
+export interface PilotKpiSnapshotCreateDto {
+  site_id: string;
+  label: string;
+  period_type: KpiPeriodType;
+  data_source: KpiDataSource;
+  period_start: string;
+  period_end: string;
+  measurement_method: string;
+  on_time_delivery_ratio?: number | null;
+  machine_utilization_ratio?: number | null;
+  makespan_minutes?: number | null;
+  overtime_minutes?: number | null;
+  schedule_adherence_ratio?: number | null;
+  scrap_rate_ratio?: number | null;
+  energy_per_unit_kwh?: number | null;
+  data_quality_notes?: string | null;
+}
+
+export interface PilotKpiEvaluationDto {
+  site_id: string;
+  baseline: PilotKpiSnapshotDto | null;
+  pilot: PilotKpiSnapshotDto | null;
+  snapshots: PilotKpiSnapshotDto[];
+  deltas: {
+    on_time_delivery_delta: number | null;
+    machine_utilization_delta: number | null;
+    makespan_minutes_delta: number | null;
+    overtime_minutes_delta: number | null;
+    schedule_adherence_delta: number | null;
+    scrap_rate_delta: number | null;
+    energy_per_unit_kwh_delta: number | null;
+  };
+  is_real_factory_evaluated: boolean;
+  warnings: string[];
+}
+
+export interface PilotGovernanceDto {
+  site_id: string;
+  advisory_mode_enforced: boolean;
+  auto_activation_disabled: boolean;
+  self_approval_forbidden: boolean;
+  draft_plans_count: number;
+  approved_plans_count: number;
+  active_plans_count: number;
+  feedback_count: number;
+  uat_approved_count: number;
+  uat_blocked_count: number;
+  has_measured_baseline: boolean;
+  has_measured_pilot: boolean;
+  exit_blockers: string[];
 }
 
 export interface AuditLogDto {
@@ -1810,6 +1967,107 @@ export async function fetchOpsMetrics(baseUrl = ""): Promise<OpsMetricsDto> {
     headers: { Accept: "application/json" },
   });
   return parsePilotJsonOrThrow<OpsMetricsDto>(response);
+}
+
+export async function reclaimStaleRuns(
+  csrfToken: string,
+  staleAfterSeconds = 900,
+  baseUrl = "",
+): Promise<ReclaimStaleRunsDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/ops/reclaim-stale-runs?stale_after_seconds=${encodeURIComponent(String(staleAfterSeconds))}`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "X-CSRF-Token": csrfToken,
+        Accept: "application/json",
+      },
+    },
+  );
+  return parsePilotJsonOrThrow<ReclaimStaleRunsDto>(response);
+}
+
+export async function fetchPilotGovernance(
+  siteId: string,
+  baseUrl = "",
+): Promise<PilotGovernanceDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/ops/pilot/governance?site_id=${encodeURIComponent(siteId)}`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    },
+  );
+  return parsePilotJsonOrThrow<PilotGovernanceDto>(response);
+}
+
+export async function fetchPilotFeedback(
+  siteId: string,
+  limit = 50,
+  baseUrl = "",
+): Promise<PilotFeedbackDto[]> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/ops/pilot/feedback?site_id=${encodeURIComponent(siteId)}&limit=${encodeURIComponent(String(limit))}`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    },
+  );
+  return parsePilotJsonOrThrow<PilotFeedbackDto[]>(response);
+}
+
+export async function createPilotFeedback(
+  payload: PilotFeedbackCreateDto,
+  csrfToken: string,
+  baseUrl = "",
+): Promise<PilotFeedbackDto> {
+  const response = await fetch(`${baseUrl}/api/v1/ops/pilot/feedback`, {
+    method: "POST",
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+      "X-CSRF-Token": csrfToken,
+      Accept: "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  return parsePilotJsonOrThrow<PilotFeedbackDto>(response);
+}
+
+export async function fetchPilotKpiEvaluation(
+  siteId: string,
+  baseUrl = "",
+): Promise<PilotKpiEvaluationDto> {
+  const response = await fetch(
+    `${baseUrl}/api/v1/ops/pilot/kpi-evaluation?site_id=${encodeURIComponent(siteId)}`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    },
+  );
+  return parsePilotJsonOrThrow<PilotKpiEvaluationDto>(response);
+}
+
+export async function createPilotKpiSnapshot(
+  payload: PilotKpiSnapshotCreateDto,
+  csrfToken: string,
+  baseUrl = "",
+): Promise<PilotKpiSnapshotDto> {
+  const response = await fetch(`${baseUrl}/api/v1/ops/pilot/kpi-snapshots`, {
+    method: "POST",
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+      "X-CSRF-Token": csrfToken,
+      Accept: "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  return parsePilotJsonOrThrow<PilotKpiSnapshotDto>(response);
 }
 
 export async function fetchAuditLogs(

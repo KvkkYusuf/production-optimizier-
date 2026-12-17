@@ -23,6 +23,8 @@ from carpet_planner.db.models import (
     MlModelVersion,
     Operation,
     OrderRow,
+    PilotFeedbackEntry,
+    PilotKpiBaseline,
     ProductionPlan,
     RescheduleEvent,
     Site,
@@ -67,6 +69,8 @@ EXPECTED_TABLES: frozenset[str] = frozenset(
         "audit_logs",
         "ml_model_versions",
         "reschedule_events",
+        "pilot_feedback_entries",
+        "pilot_kpi_baselines",
     }
 )
 
@@ -79,8 +83,8 @@ def _alembic_config(db_url: str | None = None) -> Config:
     return cfg
 
 
-def test_metadata_contains_all_32_tables_from_02_02a_ml_and_reschedule_events() -> None:
-    assert len(EXPECTED_TABLES) == 32
+def test_metadata_contains_all_34_tables_from_02_02a_and_pilot_extensions() -> None:
+    assert len(EXPECTED_TABLES) == 34
     assert set(Base.metadata.tables.keys()) == EXPECTED_TABLES
 
 
@@ -94,12 +98,16 @@ def test_alembic_offline_sql_generation_upgrade_and_downgrade(
     assert "CREATE TABLE sessions" in up_sql
     assert "CREATE TABLE ml_model_versions" in up_sql
     assert "CREATE TABLE reschedule_events" in up_sql
+    assert "CREATE TABLE pilot_feedback_entries" in up_sql
+    assert "CREATE TABLE pilot_kpi_baselines" in up_sql
     assert "uq_active_ml_model" in up_sql
     assert "NULLS NOT DISTINCT" in up_sql
     assert "WHERE status = 'active'" in up_sql
 
-    command.downgrade(_alembic_config(), "0003_reschedule_events:base", sql=True)
+    command.downgrade(_alembic_config(), "0004_pilot_feedback_baselines:base", sql=True)
     down_sql = capsys.readouterr().out
+    assert "DROP TABLE pilot_kpi_baselines" in down_sql
+    assert "DROP TABLE pilot_feedback_entries" in down_sql
     assert "DROP TABLE reschedule_events" in down_sql
     assert "DROP TABLE ml_model_versions" in down_sql
     assert "DROP TABLE companies" in down_sql
@@ -360,6 +368,39 @@ def test_postgres_enforces_tenant_fks_active_plan_and_capability_constraints() -
                         occurred_at=start,
                         summary="Cross-tenant event",
                         details={},
+                    )
+                )
+                session.flush()
+
+            # 10. Cross-tenant pilot_feedback_entries & pilot_kpi_baselines rejected by composite FK
+            with pytest.raises(IntegrityError), session.begin_nested():
+                session.add(
+                    PilotFeedbackEntry(
+                        company_id=comp_a.id,
+                        site_id=site_b.id,
+                        author_user_id=user_a.id,
+                        author_role="planner",
+                        category="uat_check",
+                        workflow_area="planning",
+                        outcome="approved",
+                        summary="Cross-tenant feedback",
+                        details={},
+                    )
+                )
+                session.flush()
+
+            with pytest.raises(IntegrityError), session.begin_nested():
+                session.add(
+                    PilotKpiBaseline(
+                        company_id=comp_a.id,
+                        site_id=site_b.id,
+                        label="Cross-tenant baseline",
+                        period_type="baseline",
+                        data_source="synthetic_demo",
+                        period_start=start,
+                        period_end=end,
+                        measurement_method="Test method",
+                        recorded_by=user_a.id,
                     )
                 )
                 session.flush()

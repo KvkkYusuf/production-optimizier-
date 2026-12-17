@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -100,7 +100,7 @@ def execute_optimization_run(
         )
         if run is None:
             return "missing"
-        if run.status != "queued":
+        if run.plan_id is not None or run.status != "queued":
             db.commit()
             return run.status
 
@@ -126,8 +126,15 @@ def execute_optimization_run(
             db.commit()
             return "failed"
 
-        run.status = "running"
         params = dict(run.parameters)
+        attempt_count = int(params.get("attempt_count") or 0) + 1
+        max_attempts = max(1, int(params.get("max_attempts") or 3))
+        params["attempt_count"] = attempt_count
+        params["max_attempts"] = max_attempts
+        params["last_attempt_at"] = datetime.now(UTC).isoformat()
+
+        run.parameters = params
+        run.status = "running"
         company_id = site.company_id
         site_id = site.id
         db.commit()
@@ -153,72 +160,121 @@ def execute_optimization_run(
         uuid.UUID(str(raw_ml_model_id)) if isinstance(raw_ml_model_id, str) and raw_ml_model_id else None
     )
 
-    with session_factory() as db:
-        try:
-            ctx = load_site_planning_context(
-                db,
-                company_id=company_id,
-                site_id=site_id,
-                horizon_start=horizon_start,
-                horizon_end=horizon_end,
-                order_ids=order_ids,
-                include_downtime=include_downtime,
-                duration_source=duration_source,
-                ml_model_version_id=ml_model_version_id,
-            )
-        except IncompleteOptimizationDataError as exc:
-            with session_factory() as err_db:
-                err_run = err_db.scalar(
-                    select(OptimizationRun).where(OptimizationRun.id == run_id).with_for_update()
+    try:
+        with session_factory() as db:
+            try:
+                ctx = load_site_planning_context(
+                    db,
+                    company_id=company_id,
+                    site_id=site_id,
+                    horizon_start=horizon_start,
+                    horizon_end=horizon_end,
+                    order_ids=order_ids,
+                    include_downtime=include_downtime,
+                    duration_source=duration_source,
+                    ml_model_version_id=ml_model_version_id,
                 )
-                if err_run is not None and err_run.status == "running":
-                    err_run.status = "failed"
-                    err_run.infeasibility_report = {
-                        "code": "INCOMPLETE_DATA",
-                        "issues": list(exc.issues),
-                    }
-                    err_run.runtime_seconds = Decimal(f"{time.monotonic() - started_clock:.3f}")
-                    err_run.completed_at = datetime.now(UTC)
-                    err_db.commit()
-            return "failed"
+            except IncompleteOptimizationDataError as exc:
+                with session_factory() as err_db:
+                    err_run = err_db.scalar(
+                        select(OptimizationRun).where(OptimizationRun.id == run_id).with_for_update()
+                    )
+                    if err_run is not None and err_run.status == "running":
+                        err_run.status = "failed"
+                        err_run.infeasibility_report = {
+                            "code": "INCOMPLETE_DATA",
+                            "issues": list(exc.issues),
+                        }
+                        err_run.runtime_seconds = Decimal(
+                            f"{time.monotonic() - started_clock:.3f}"
+                        )
+                        err_run.completed_at = datetime.now(UTC)
+                        err_db.commit()
+                return "failed"
 
-    last_cancel_poll = 0.0
-    cached_cancelled = False
+        last_cancel_poll = 0.0
+        cached_cancelled = False
 
-    def cancel_check() -> bool:
-        nonlocal last_cancel_poll, cached_cancelled
-        if cached_cancelled:
-            return True
-        now_mono = time.monotonic()
-        if now_mono - last_cancel_poll < 0.5:
-            return False
-        last_cancel_poll = now_mono
-        with session_factory() as check_db:
-            status_val = check_db.scalar(
-                select(OptimizationRun.status).where(OptimizationRun.id == run_id)
+        def cancel_check() -> bool:
+            nonlocal last_cancel_poll, cached_cancelled
+            if cached_cancelled:
+                return True
+            now_mono = time.monotonic()
+            if now_mono - last_cancel_poll < 0.5:
+                return False
+            last_cancel_poll = now_mono
+            with session_factory() as check_db:
+                status_val = check_db.scalar(
+                    select(OptimizationRun.status).where(OptimizationRun.id == run_id)
+                )
+                if status_val == "cancelled":
+                    cached_cancelled = True
+            return cached_cancelled
+
+        horizon_days = max(1, math.ceil((horizon_end - horizon_start).total_seconds() / 86400))
+        schedule_cfg = ScheduleConfig(
+            plan_start_utc=horizon_start,
+            site_timezone=ctx.site_timezone,
+            horizon_days=horizon_days,
+            include_downtime=include_downtime,
+        )
+        raw_obj_cfg = params.get("objective_config")
+        objective_config = dict(raw_obj_cfg) if isinstance(raw_obj_cfg, dict) else {}
+        raw_mode = objective_config.get("objective_mode")
+        objective_mode = str(raw_mode) if raw_mode in VALID_OBJECTIVE_MODES else "tardiness_first"
+        solver_cfg = CpSatConfig(max_time_seconds=max_time_seconds, objective_mode=objective_mode)
+        result = solve_cpsat(
+            ctx.dataset,
+            schedule_cfg,
+            solver_cfg,
+            cancel_check=cancel_check,
+        )
+    except Exception:
+        with session_factory() as err_db:
+            err_run = err_db.scalar(
+                select(OptimizationRun).where(OptimizationRun.id == run_id).with_for_update()
             )
-            if status_val == "cancelled":
-                cached_cancelled = True
-        return cached_cancelled
-
-    horizon_days = max(1, math.ceil((horizon_end - horizon_start).total_seconds() / 86400))
-    schedule_cfg = ScheduleConfig(
-        plan_start_utc=horizon_start,
-        site_timezone=ctx.site_timezone,
-        horizon_days=horizon_days,
-        include_downtime=include_downtime,
-    )
-    raw_obj_cfg = params.get("objective_config")
-    objective_config = dict(raw_obj_cfg) if isinstance(raw_obj_cfg, dict) else {}
-    raw_mode = objective_config.get("objective_mode")
-    objective_mode = str(raw_mode) if raw_mode in VALID_OBJECTIVE_MODES else "tardiness_first"
-    solver_cfg = CpSatConfig(max_time_seconds=max_time_seconds, objective_mode=objective_mode)
-    result = solve_cpsat(
-        ctx.dataset,
-        schedule_cfg,
-        solver_cfg,
-        cancel_check=cancel_check,
-    )
+            if err_run is not None and err_run.status == "running" and err_run.plan_id is None:
+                if attempt_count < max_attempts:
+                    err_run.status = "queued"
+                    err_run.infeasibility_report = {
+                        "code": "TRANSIENT_WORKER_ERROR",
+                        "attempt": attempt_count,
+                        "max_attempts": max_attempts,
+                        "message": "Transient worker failure; queued for retry.",
+                    }
+                    record_audit_event(
+                        err_db,
+                        company_id=company_id,
+                        user_id=err_run.requested_by,
+                        entity_type="optimization_run",
+                        entity_id=err_run.id,
+                        action="worker_retry_scheduled",
+                        new_values={"attempt": attempt_count, "max_attempts": max_attempts},
+                    )
+                    err_db.commit()
+                    raise
+                err_run.status = "failed"
+                err_run.runtime_seconds = Decimal(f"{time.monotonic() - started_clock:.3f}")
+                err_run.completed_at = datetime.now(UTC)
+                err_run.infeasibility_report = {
+                    "code": "WORKER_ERROR",
+                    "attempt": attempt_count,
+                    "max_attempts": max_attempts,
+                    "message": "Optimization worker failed after maximum retries.",
+                }
+                record_audit_event(
+                    err_db,
+                    company_id=company_id,
+                    user_id=err_run.requested_by,
+                    entity_type="optimization_run",
+                    entity_id=err_run.id,
+                    action="worker_failed",
+                    new_values={"attempt": attempt_count, "max_attempts": max_attempts},
+                )
+                err_db.commit()
+                return "failed"
+        raise
 
     elapsed_sec = time.monotonic() - started_clock
 
@@ -229,6 +285,9 @@ def execute_optimization_run(
         )
         if run is None:
             return "missing"
+        if run.plan_id is not None:
+            db.commit()
+            return run.status
 
         site_locked = db.scalar(
             select(Site).where(Site.id == run.site_id).with_for_update()
@@ -353,3 +412,99 @@ def execute_optimization_run(
 
         db.commit()
         return run.status
+
+
+def _parse_attempt_timestamp(run: OptimizationRun) -> datetime:
+    raw = run.parameters.get("last_attempt_at")
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = datetime.fromisoformat(raw)
+            return parsed.astimezone(UTC) if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+        except ValueError:
+            pass
+    created = run.created_at
+    return created.astimezone(UTC) if created.tzinfo is not None else created.replace(tzinfo=UTC)
+
+
+def reclaim_stale_running_runs(
+    db: Session,
+    *,
+    company_id: uuid.UUID,
+    stale_after_seconds: int = 900,
+    actor_user_id: uuid.UUID | None = None,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Re-queue or fail company-scoped optimization runs stuck in 'running' past threshold."""
+    if stale_after_seconds < 60 or stale_after_seconds > 86400:
+        raise ValueError("stale_after_seconds must be between 60 and 86400.")
+    current_time = now if now is not None else datetime.now(UTC)
+    cutoff = current_time - timedelta(seconds=stale_after_seconds)
+
+    running_rows = list(
+        db.scalars(
+            select(OptimizationRun)
+            .join(Site, Site.id == OptimizationRun.site_id)
+            .where(
+                Site.company_id == company_id,
+                OptimizationRun.status == "running",
+            )
+            .with_for_update()
+        )
+    )
+
+    reclaimed: list[dict[str, Any]] = []
+    for run in running_rows:
+        attempt_ts = _parse_attempt_timestamp(run)
+        if attempt_ts > cutoff:
+            continue
+        params = dict(run.parameters)
+        attempt_count = int(params.get("attempt_count") or 0)
+        max_attempts = max(1, int(params.get("max_attempts") or 3))
+
+        if attempt_count < max_attempts:
+            run.status = "queued"
+            run.infeasibility_report = {
+                "code": "STALE_RECLAIMED",
+                "attempt": attempt_count,
+                "max_attempts": max_attempts,
+                "message": "Stale running job reclaimed and re-queued for retry.",
+            }
+            new_status = "queued"
+        else:
+            run.status = "failed"
+            run.completed_at = current_time
+            run.infeasibility_report = {
+                "code": "WORKER_TIMEOUT_STALE",
+                "attempt": attempt_count,
+                "max_attempts": max_attempts,
+                "message": "Optimization run exceeded stale threshold after max attempts.",
+            }
+            new_status = "failed"
+
+        record_audit_event(
+            db,
+            company_id=company_id,
+            user_id=actor_user_id or run.requested_by,
+            entity_type="optimization_run",
+            entity_id=run.id,
+            action="stale_run_reclaimed",
+            old_values={"status": "running"},
+            new_values={
+                "status": new_status,
+                "attempt_count": attempt_count,
+                "max_attempts": max_attempts,
+            },
+        )
+        reclaimed.append(
+            {
+                "run_id": run.id,
+                "site_id": run.site_id,
+                "new_status": new_status,
+                "attempt_count": attempt_count,
+                "max_attempts": max_attempts,
+            }
+        )
+
+    if reclaimed:
+        db.commit()
+    return reclaimed

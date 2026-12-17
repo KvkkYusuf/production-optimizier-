@@ -20,6 +20,7 @@ from carpet_planner.planning.models import (
     ShiftWindow,
 )
 from carpet_planner.planning.schedule import ScheduleConfig
+from carpet_planner.worker.optimization_worker import reclaim_stale_running_runs
 from carpet_planner.worker.queue import DramatiqOptimizationQueue
 
 
@@ -118,3 +119,14 @@ def test_dramatiq_queue_dispatches_only_run_id_over_broker() -> None:
     assert decoded["actor_name"] == "run_optimization_actor"
     assert decoded["args"] == [str(run_id)]
     assert decoded["kwargs"] == {}
+
+
+def test_reclaim_stale_running_runs_validates_threshold_bounds() -> None:
+    from sqlalchemy.orm import Session
+
+    with pytest.raises(ValueError, match="stale_after_seconds"):
+        reclaim_stale_running_runs(
+            Session(),
+            company_id=uuid.uuid4(),
+            stale_after_seconds=30,
+        )

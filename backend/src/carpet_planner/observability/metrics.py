@@ -16,6 +16,7 @@ _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _READ_METHODS = frozenset({"GET", "HEAD"})
 _WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _MAX_ROUTE_KEYS = 128
+_MAX_RECENT_ERRORS = 50
 
 
 def sanitize_request_id(raw: str | None) -> str:
@@ -58,6 +59,17 @@ class LatencySummary:
 
 
 @dataclass(frozen=True)
+class RecentErrorEntry:
+    """Bounded secret-free summary of a recent HTTP 5xx server failure."""
+
+    timestamp_utc: str
+    request_id: str
+    method: str
+    route_template: str
+    status_code: int
+
+
+@dataclass(frozen=True)
 class MetricsSnapshot:
     """Point-in-time snapshot of collected API latency and error counters."""
 
@@ -68,6 +80,7 @@ class MetricsSnapshot:
     read_latency: LatencySummary
     write_latency: LatencySummary
     per_route_counts: dict[str, int]
+    recent_errors: tuple[RecentErrorEntry, ...] = ()
 
 
 def _summarize_samples(samples: deque[float]) -> LatencySummary:
@@ -103,8 +116,17 @@ class RuntimeMetricsCollector:
         self._error_4xx = 0
         self._error_5xx = 0
         self._per_route_counts: dict[str, int] = {}
+        self._recent_errors: deque[RecentErrorEntry] = deque(maxlen=_MAX_RECENT_ERRORS)
 
-    def record(self, method: str, route_template: str, status_code: int, duration_ms: float) -> None:
+    def record(
+        self,
+        method: str,
+        route_template: str,
+        status_code: int,
+        duration_ms: float,
+        *,
+        request_id: str | None = None,
+    ) -> None:
         """Record one completed HTTP request without storing PII or unbounded keys."""
         upper_method = method.upper()
         bounded_duration = max(0.0, float(duration_ms))
@@ -116,6 +138,15 @@ class RuntimeMetricsCollector:
                 self._error_4xx += 1
             elif status_code >= 500:
                 self._error_5xx += 1
+                self._recent_errors.append(
+                    RecentErrorEntry(
+                        timestamp_utc=datetime.now(UTC).isoformat(),
+                        request_id=request_id or "unknown",
+                        method=upper_method,
+                        route_template=route_template,
+                        status_code=int(status_code),
+                    )
+                )
 
             if upper_method in _READ_METHODS:
                 self._read_ms.append(bounded_duration)
@@ -142,6 +173,7 @@ class RuntimeMetricsCollector:
                 read_latency=_summarize_samples(self._read_ms),
                 write_latency=_summarize_samples(self._write_ms),
                 per_route_counts=dict(self._per_route_counts),
+                recent_errors=tuple(self._recent_errors),
             )
 
 

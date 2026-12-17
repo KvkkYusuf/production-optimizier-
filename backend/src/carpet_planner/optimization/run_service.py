@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import re
 import uuid
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError
@@ -16,7 +19,7 @@ from carpet_planner.auth.rbac import Permission, Principal, authorize
 from carpet_planner.db.models import OptimizationRun, PlanAssignment, ProductionPlan, Site
 from carpet_planner.optimization.db_loader import load_site_planning_context
 from carpet_planner.planning.lifecycle import InvalidPlanTransitionError, PlanStatus
-from carpet_planner.tenancy.service import NotFoundError
+from carpet_planner.tenancy.service import ConflictError, NotFoundError
 
 if TYPE_CHECKING:
     from carpet_planner.worker.queue import OptimizationJobQueue
@@ -24,6 +27,36 @@ if TYPE_CHECKING:
 _TERMINAL_RUN_STATUSES = frozenset(
     {"optimal", "feasible", "infeasible", "unknown", "model_invalid", "cancelled", "failed"}
 )
+_IDEMPOTENCY_KEY_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+
+
+def _compute_run_fingerprint(
+    *,
+    site_id: uuid.UUID,
+    plan_name: str,
+    horizon_start: datetime,
+    horizon_end: datetime,
+    order_ids: list[uuid.UUID] | None,
+    max_time_seconds: float,
+    include_downtime: bool,
+    random_seed: int | None,
+    objective_config: dict[str, Any] | None,
+    duration_source: str,
+) -> str:
+    payload = {
+        "site_id": str(site_id),
+        "plan_name": plan_name,
+        "horizon_start": horizon_start.isoformat(),
+        "horizon_end": horizon_end.isoformat(),
+        "order_ids": [str(oid) for oid in order_ids] if order_ids is not None else None,
+        "max_time_seconds": float(max_time_seconds),
+        "include_downtime": bool(include_downtime),
+        "random_seed": random_seed,
+        "objective_config": dict(objective_config) if objective_config is not None else {},
+        "duration_source": duration_source,
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def _ortools_version() -> str:
@@ -67,7 +100,7 @@ def _load_scoped_run(
     return run
 
 
-def enqueue_optimization_run(
+def enqueue_optimization_run_idempotent(
     db: Session,
     principal: Principal,
     queue: OptimizationJobQueue,
@@ -82,8 +115,9 @@ def enqueue_optimization_run(
     random_seed: int | None = None,
     objective_config: dict[str, Any] | None = None,
     duration_source: Literal["standard_rates", "ml_if_available"] = "standard_rates",
-) -> OptimizationRun:
-    """Validate site scope and input completeness, persist queued run, and dispatch run_id."""
+    idempotency_key: str | None = None,
+) -> tuple[OptimizationRun, bool]:
+    """Validate scope, honor optional Idempotency-Key deduplication, persist run, and enqueue."""
     authorize(
         principal,
         Permission.PLANS_CREATE,
@@ -99,6 +133,51 @@ def enqueue_optimization_run(
     clean_name = plan_name.strip()
     if not clean_name:
         raise ValueError("plan_name must not be blank.")
+
+    clean_idem_key: str | None = None
+    if idempotency_key is not None:
+        clean_idem_key = idempotency_key.strip()
+        if not _IDEMPOTENCY_KEY_RE.fullmatch(clean_idem_key):
+            raise ValueError("Idempotency-Key must match ^[A-Za-z0-9._:-]{1,128}$.")
+
+    fingerprint = _compute_run_fingerprint(
+        site_id=site_id,
+        plan_name=clean_name,
+        horizon_start=start_utc,
+        horizon_end=end_utc,
+        order_ids=order_ids,
+        max_time_seconds=max_time_seconds,
+        include_downtime=include_downtime,
+        random_seed=random_seed,
+        objective_config=objective_config,
+        duration_source=duration_source,
+    )
+
+    if clean_idem_key is not None:
+        # Lock the site row so concurrent identical POSTs serialize cleanly.
+        site_row = db.scalar(
+            select(Site)
+            .where(Site.id == site_id, Site.company_id == principal.company_id)
+            .with_for_update()
+        )
+        if site_row is None:
+            raise NotFoundError()
+
+        existing = db.scalar(
+            select(OptimizationRun)
+            .where(
+                OptimizationRun.site_id == site_id,
+                OptimizationRun.parameters["idempotency_key"].as_string() == clean_idem_key,
+            )
+            .order_by(OptimizationRun.created_at.desc())
+            .limit(1)
+        )
+        if existing is not None:
+            existing_fp = existing.parameters.get("request_fingerprint")
+            if existing_fp != fingerprint:
+                raise ConflictError()
+            db.commit()
+            return existing, True
 
     ctx = load_site_planning_context(
         db,
@@ -123,6 +202,10 @@ def enqueue_optimization_run(
         "objective_config": dict(objective_config) if objective_config is not None else {},
         "duration_source": duration_source,
         "ml_model_version_id": str(pinned_ml_model_id) if pinned_ml_model_id else None,
+        "idempotency_key": clean_idem_key,
+        "request_fingerprint": fingerprint,
+        "attempt_count": 0,
+        "max_attempts": 3,
     }
 
     run = OptimizationRun(
@@ -151,12 +234,50 @@ def enqueue_optimization_run(
             "plan_name": clean_name,
             "order_line_count": ctx.input_snapshot.get("order_line_count"),
             "status": run.status,
+            "has_idempotency_key": clean_idem_key is not None,
         },
     )
     db.commit()
 
     # Enqueue ONLY after transaction commit so the worker always sees the committed row.
     queue.enqueue_run(run.id)
+    return run, False
+
+
+def enqueue_optimization_run(
+    db: Session,
+    principal: Principal,
+    queue: OptimizationJobQueue,
+    *,
+    site_id: uuid.UUID,
+    plan_name: str,
+    horizon_start: datetime,
+    horizon_end: datetime,
+    order_ids: list[uuid.UUID] | None = None,
+    max_time_seconds: float = 15.0,
+    include_downtime: bool = True,
+    random_seed: int | None = None,
+    objective_config: dict[str, Any] | None = None,
+    duration_source: Literal["standard_rates", "ml_if_available"] = "standard_rates",
+    idempotency_key: str | None = None,
+) -> OptimizationRun:
+    """Validate site scope and input completeness, persist queued run, and dispatch run_id."""
+    run, _ = enqueue_optimization_run_idempotent(
+        db,
+        principal,
+        queue,
+        site_id=site_id,
+        plan_name=plan_name,
+        horizon_start=horizon_start,
+        horizon_end=horizon_end,
+        order_ids=order_ids,
+        max_time_seconds=max_time_seconds,
+        include_downtime=include_downtime,
+        random_seed=random_seed,
+        objective_config=objective_config,
+        duration_source=duration_source,
+        idempotency_key=idempotency_key,
+    )
     return run
 
 

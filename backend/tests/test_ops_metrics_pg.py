@@ -89,12 +89,13 @@ def world(pg_factory: sessionmaker[Session]) -> OpsWorld:
     with pg_factory() as session:
         session.execute(
             text(
-                "TRUNCATE TABLE audit_logs, optimization_runs, plan_assignments, "
-                "production_plans, order_lines, orders, setup_transitions, "
-                "product_operations, machine_capabilities, machine_calendar_events, "
-                "machine_shifts, shifts, holidays, machines, machine_groups, "
-                "operations, products, sessions, user_sites, users, sites, companies "
-                "RESTART IDENTITY CASCADE"
+                "TRUNCATE TABLE pilot_feedback_entries, pilot_kpi_baselines, reschedule_events, "
+                "ml_model_versions, production_actuals, machine_events, audit_logs, "
+                "optimization_runs, plan_assignments, production_plans, order_lines, orders, "
+                "setup_transitions, product_operations, machine_capabilities, "
+                "machine_calendar_events, machine_shifts, shifts, holidays, machines, "
+                "machine_groups, operations, products, sessions, user_sites, users, sites, "
+                "companies RESTART IDENTITY CASCADE"
             )
         )
         comp_a = Company(name="Ops Comp A")
@@ -351,3 +352,286 @@ def test_bootstrap_pilot_entities_idempotent_and_dry_run(
         )
         assert audit_row is not None
         assert "password" not in str(audit_row.new_values).lower()
+
+
+def test_ops_alerts_reclaim_pilot_feedback_and_kpi_evaluation_pg(
+    pg_factory: sessionmaker[Session],
+    world: OpsWorld,
+) -> None:
+    now_utc = datetime.now(UTC)
+    with pg_factory() as session:
+        planner_a = session.scalar(select(User).where(User.email == "planner@a.example"))
+        admin_b = session.scalar(select(User).where(User.email == "admin@b.example"))
+        assert planner_a is not None and admin_b is not None
+
+        operator_a = User(
+            company_id=world.comp_a_id,
+            email="operator@a.example",
+            password_hash=hash_password(PASSWORD_DEFAULT),
+            full_name="Operator A",
+            role="operator",
+        )
+        session.add(operator_a)
+        session.flush()
+        session.add(
+            UserSite(company_id=world.comp_a_id, user_id=operator_a.id, site_id=world.site_a1_id)
+        )
+
+        # Create one stale running run in Company A and one in Company B (to test isolation).
+        stale_a = OptimizationRun(
+            site_id=world.site_a1_id,
+            requested_by=planner_a.id,
+            solver_name="ortools_cpsat",
+            input_snapshot={},
+            parameters={
+                "attempt_count": 1,
+                "max_attempts": 3,
+                "last_attempt_at": (now_utc - timedelta(minutes=30)).isoformat(),
+            },
+            status="running",
+        )
+        stale_b = OptimizationRun(
+            site_id=world.site_b1_id,
+            requested_by=admin_b.id,
+            solver_name="ortools_cpsat",
+            input_snapshot={},
+            parameters={
+                "attempt_count": 1,
+                "max_attempts": 3,
+                "last_attempt_at": (now_utc - timedelta(minutes=30)).isoformat(),
+            },
+            status="running",
+        )
+        session.add_all([stale_a, stale_b])
+        session.commit()
+        stale_a_id = stale_a.id
+        stale_b_id = stale_b.id
+
+    admin_client = _make_client(pg_factory)
+    admin_login = admin_client.post(
+        "/api/v1/auth/login",
+        json={"email": "admin@a.example", "password": PASSWORD_DEFAULT},
+    )
+    assert admin_login.status_code == 200
+    admin_csrf = admin_login.json()["csrf_token"]
+
+    metrics = admin_client.get("/api/v1/ops/metrics")
+    assert metrics.status_code == 200
+    m_body = metrics.json()
+    assert m_body["stale_running_runs_count"] == 1
+    assert any(a["code"] == "STALE_OPTIMIZATION_RUNS" for a in m_body["alerts"])
+    assert "checks" in m_body["security_posture"]
+
+    # Planner cannot reclaim stale runs -> 403
+    planner_client = _make_client(pg_factory)
+    p_login = planner_client.post(
+        "/api/v1/auth/login",
+        json={"email": "planner@a.example", "password": PASSWORD_DEFAULT},
+    )
+    assert p_login.status_code == 200
+    p_csrf = p_login.json()["csrf_token"]
+    assert (
+        planner_client.post(
+            "/api/v1/ops/reclaim-stale-runs",
+            headers={"X-CSRF-Token": p_csrf},
+        ).status_code
+        == 403
+    )
+
+    # Admin reclaims Company A stale run; Company B stale run remains untouched.
+    reclaim_resp = admin_client.post(
+        "/api/v1/ops/reclaim-stale-runs",
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+    assert reclaim_resp.status_code == 200
+    assert reclaim_resp.json()["reclaimed_count"] == 1
+    assert reclaim_resp.json()["runs"][0]["run_id"] == str(stale_a_id)
+    assert reclaim_resp.json()["runs"][0]["new_status"] == "queued"
+
+    with pg_factory() as session:
+        refreshed_b = session.get(OptimizationRun, stale_b_id)
+        assert refreshed_b is not None and refreshed_b.status == "running"
+
+    # Pilot feedback & UAT: operator + production_manager succeed; viewer & cross-tenant fail; secrets rejected.
+    op_client = _make_client(pg_factory)
+    op_login = op_client.post(
+        "/api/v1/auth/login",
+        json={"email": "operator@a.example", "password": PASSWORD_DEFAULT},
+    )
+    assert op_login.status_code == 200
+    op_csrf = op_login.json()["csrf_token"]
+    fb_op = op_client.post(
+        "/api/v1/ops/pilot/feedback",
+        json={
+            "site_id": str(world.site_a1_id),
+            "category": "operator_feedback",
+            "workflow_area": "Saha Gerçekleşme",
+            "outcome": "approved",
+            "rating": 5,
+            "summary": "Vardiya iş listesi net ve anlaşılır.",
+        },
+        headers={"X-CSRF-Token": op_csrf},
+    )
+    assert fb_op.status_code == 201
+
+    pm_client = _make_client(pg_factory)
+    pm_login = pm_client.post(
+        "/api/v1/auth/login",
+        json={"email": "pm@a.example", "password": PASSWORD_DEFAULT},
+    )
+    assert pm_login.status_code == 200
+    pm_csrf = pm_login.json()["csrf_token"]
+
+    assert (
+        pm_client.post(
+            "/api/v1/ops/pilot/feedback",
+            json={
+                "site_id": str(world.site_a1_id),
+                "category": "uat_check",
+                "workflow_area": "Gantt",
+                "outcome": "approved",
+                "summary": "Secret leak test",
+                "details": {"api_key": "should-be-blocked"},
+            },
+            headers={"X-CSRF-Token": pm_csrf},
+        ).status_code
+        == 422
+    )
+    assert (
+        pm_client.post(
+            "/api/v1/ops/pilot/feedback",
+            json={
+                "site_id": str(world.site_b1_id),
+                "category": "uat_check",
+                "workflow_area": "Gantt",
+                "outcome": "approved",
+                "summary": "Cross tenant attempt",
+            },
+            headers={"X-CSRF-Token": pm_csrf},
+        ).status_code
+        == 403
+    )
+
+    fb_pm = pm_client.post(
+        "/api/v1/ops/pilot/feedback",
+        json={
+            "site_id": str(world.site_a1_id),
+            "category": "uat_check",
+            "workflow_area": "Plan Onayı",
+            "outcome": "approved",
+            "rating": 5,
+            "summary": "Öneri modu ve görev ayrımı doğrulandı.",
+        },
+        headers={"X-CSRF-Token": pm_csrf},
+    )
+    assert fb_pm.status_code == 201
+
+    viewer_client = _make_client(pg_factory)
+    v_login = viewer_client.post(
+        "/api/v1/auth/login",
+        json={"email": "viewer@a.example", "password": PASSWORD_DEFAULT},
+    )
+    assert v_login.status_code == 200
+    v_csrf = v_login.json()["csrf_token"]
+    assert (
+        viewer_client.post(
+            "/api/v1/ops/pilot/feedback",
+            json={
+                "site_id": str(world.site_a1_id),
+                "category": "uat_check",
+                "workflow_area": "Gantt",
+                "outcome": "note",
+                "summary": "Viewer cannot write",
+            },
+            headers={"X-CSRF-Token": v_csrf},
+        ).status_code
+        == 403
+    )
+
+    # KPI baseline + pilot snapshots -> deltas & real factory evaluation flag
+    assert (
+        op_client.post(
+            "/api/v1/ops/pilot/kpi-snapshots",
+            json={
+                "site_id": str(world.site_a1_id),
+                "label": "Op forbidden",
+                "period_type": "baseline",
+                "data_source": "measured_factory",
+                "period_start": (now_utc - timedelta(days=14)).isoformat(),
+                "period_end": (now_utc - timedelta(days=7)).isoformat(),
+                "measurement_method": "Manual",
+            },
+            headers={"X-CSRF-Token": op_csrf},
+        ).status_code
+        == 403
+    )
+
+    snap_base = pm_client.post(
+        "/api/v1/ops/pilot/kpi-snapshots",
+        json={
+            "site_id": str(world.site_a1_id),
+            "label": "Baz Dönem (2 Hafta)",
+            "period_type": "baseline",
+            "data_source": "measured_factory",
+            "period_start": (now_utc - timedelta(days=14)).isoformat(),
+            "period_end": (now_utc - timedelta(days=7)).isoformat(),
+            "measurement_method": "ERP + vardiya formu",
+            "on_time_delivery_ratio": 0.75,
+            "machine_utilization_ratio": 0.70,
+            "makespan_minutes": 1500,
+            "overtime_minutes": 240,
+            "schedule_adherence_ratio": 0.72,
+            "scrap_rate_ratio": 0.04,
+            "energy_per_unit_kwh": 1.6,
+        },
+        headers={"X-CSRF-Token": pm_csrf},
+    )
+    assert snap_base.status_code == 201
+
+    snap_pilot = pm_client.post(
+        "/api/v1/ops/pilot/kpi-snapshots",
+        json={
+            "site_id": str(world.site_a1_id),
+            "label": "Pilot Dönem",
+            "period_type": "pilot",
+            "data_source": "measured_factory",
+            "period_start": (now_utc - timedelta(days=7)).isoformat(),
+            "period_end": now_utc.isoformat(),
+            "measurement_method": "Plan-vs-Actual KPI raporu",
+            "on_time_delivery_ratio": 0.90,
+            "machine_utilization_ratio": 0.82,
+            "makespan_minutes": 1320,
+            "overtime_minutes": 120,
+            "schedule_adherence_ratio": 0.88,
+            "scrap_rate_ratio": 0.025,
+            "energy_per_unit_kwh": 1.42,
+        },
+        headers={"X-CSRF-Token": pm_csrf},
+    )
+    assert snap_pilot.status_code == 201
+
+    eval_resp = pm_client.get(f"/api/v1/ops/pilot/kpi-evaluation?site_id={world.site_a1_id}")
+    assert eval_resp.status_code == 200
+    e_body = eval_resp.json()
+    assert e_body["is_real_factory_evaluated"] is True
+    assert e_body["deltas"]["on_time_delivery_delta"] == 0.15
+    assert e_body["deltas"]["makespan_minutes_delta"] == -180
+
+    gov_resp = pm_client.get(f"/api/v1/ops/pilot/governance?site_id={world.site_a1_id}")
+    assert gov_resp.status_code == 200
+    g_body = gov_resp.json()
+    assert g_body["advisory_mode_enforced"] is True
+    assert g_body["feedback_count"] == 2
+    assert g_body["uat_approved_count"] == 1
+    assert g_body["has_measured_baseline"] is True
+    assert g_body["has_measured_pilot"] is True
+    assert g_body["exit_blockers"] == []
+
+    # Cross-tenant governance / KPI evaluation denied -> 403
+    assert (
+        pm_client.get(f"/api/v1/ops/pilot/governance?site_id={world.site_b1_id}").status_code == 403
+    )
+    assert (
+        pm_client.get(f"/api/v1/ops/pilot/kpi-evaluation?site_id={world.site_b1_id}").status_code
+        == 403
+    )

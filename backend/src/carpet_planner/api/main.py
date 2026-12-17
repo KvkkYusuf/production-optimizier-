@@ -142,7 +142,13 @@ def create_app(
             route_template = (
                 getattr(route, "path", "__unmatched__") if route is not None else "__unmatched__"
             )
-            resolved_metrics.record(request.method, str(route_template), 500, duration_ms)
+            resolved_metrics.record(
+                request.method,
+                str(route_template),
+                500,
+                duration_ms,
+                request_id=request_id,
+            )
             _HTTP_LOGGER.error(
                 format_structured_request_log(
                     request_id=request_id,
@@ -159,7 +165,13 @@ def create_app(
         route_template = (
             getattr(route, "path", "__unmatched__") if route is not None else "__unmatched__"
         )
-        resolved_metrics.record(request.method, str(route_template), status_code, duration_ms)
+        resolved_metrics.record(
+            request.method,
+            str(route_template),
+            status_code,
+            duration_ms,
+            request_id=request_id,
+        )
         _HTTP_LOGGER.info(
             format_structured_request_log(
                 request_id=request_id,
