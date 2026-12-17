@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import csv
 import subprocess
 import sys
+from collections import defaultdict
 from pathlib import Path
 
+from carpet_planner.integrations.demo_csv_loader import _REQUIRED_HEADERS
 from carpet_planner.integrations.factory_data_audit import (
+    _TRACKED_FILES,
     audit_factory_data_dir,
     render_markdown_report,
 )
@@ -54,7 +58,8 @@ def _write_valid_verified_factory_dir(root: Path) -> None:
 def test_empty_templates_and_demo_data_fail_phase1_verification() -> None:
     templates_report = audit_factory_data_dir(TEMPLATES_DIR)
     assert templates_report.passed is False
-    assert any(not c.passed for c in templates_report.criteria)
+    assert templates_report.errors == ()
+    assert all(not c.passed for c in templates_report.criteria)
 
     demo_report = audit_factory_data_dir(DEMO_DIR)
     assert demo_report.passed is False
@@ -130,3 +135,20 @@ def test_audit_cli_exit_codes(tmp_path: Path) -> None:
     )
     assert ok_proc.returncode == 0
     assert '"passed": true' in ok_proc.stdout
+
+
+def test_templates_match_data_dictionary_and_required_headers() -> None:
+    dict_path = REPO_ROOT / "docs" / "discovery" / "data-dictionary.csv"
+    dict_columns: dict[str, list[str]] = defaultdict(list)
+    with dict_path.open("r", encoding="utf-8-sig", newline="") as handle:
+        for row in csv.DictReader(handle):
+            dict_columns[row["csv_file"]].append(row["column_name"])
+
+    for fname in _TRACKED_FILES:
+        template_path = TEMPLATES_DIR / fname
+        assert template_path.is_file(), f"Missing template file: {fname}"
+        with template_path.open("r", encoding="utf-8-sig", newline="") as handle:
+            rows = list(csv.reader(handle))
+        assert len(rows) == 1, f"Template {fname} must contain only header row"
+        assert rows[0] == list(_REQUIRED_HEADERS[fname])
+        assert rows[0] == dict_columns[fname]

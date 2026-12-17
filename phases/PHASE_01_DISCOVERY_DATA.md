@@ -43,6 +43,7 @@ Fabrika verisi yoksa sentetik veriyle yazılım geliştirilebilir; ancak senteti
 `docs/00_DEFINITION_OF_DONE.md` kapısını uygula.
 
 ### Hazırlık Durumu (Yazılım & Keşif Seti Hazır — Saha Verisi Bekleniyor)
-- Keşif rehberi, veri sözlüğü, süreç haritası ve pilot kapsam şablonları `docs/discovery/` (`factory-interview-guide.md`, `data-dictionary.csv`, `process-map.md`, `pilot-scope-and-baseline.md`) ve `data/templates/` altında hazırlandı.
-- Fabrika veri kalitesi denetçisi `scripts/audit_factory_data.py` ve birim testleri `backend/tests/test_factory_data_audit.py` eklendi.
+- Keşif rehberi, veri sözlüğü, süreç haritası ve pilot kapsam şablonları `docs/discovery/` (`factory-interview-guide.md`, `data-dictionary.csv`, `process-map.md`, `pilot-scope-and-baseline.md`) altında hazırlandı.
+- 7 dosyalı eksiksiz CSV şablon seti (`products.csv` ve `downtime.csv` dahil) ve doldurma rehberi `data/templates/README.md` altında oluşturuldu; şablon başlıkları `docs/discovery/data-dictionary.csv` ve yükleyici sözleşmesiyle test edildi.
+- Fabrika veri kalitesi denetçisi `scripts/audit_factory_data.py`, birim testleri `backend/tests/test_factory_data_audit.py` eklendi ve `data/templates` için dürüst baz rapor `docs/discovery/data-quality-report.md` (`REDDEDİLDİ / EKSİK` — gerçek saha verisi bekleniyor) üretildi.
 - Yukarıdaki tüm maddeler gerçek fabrika görüşmesi ve `S5.1`/`S5.2` saha doğrulaması (`verified=true`) tamamlanana kadar bilinçli olarak açık bırakılmıştır.

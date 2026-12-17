@@ -173,6 +173,9 @@ def audit_factory_data_dir(
             if uom_errors
             else "Ürün/sipariş/kapasite birimleri tam veri yüklenemediği için doğrulanamadı."
         )
+    elif not dataset.products or not dataset.machine_capabilities or not dataset.orders:
+        c3_pass = False
+        c3_detail = "Ürün, makine hızı veya sipariş satırı boş olduğu için birim tutarlılığı doğrulanamadı."
     else:
         product_uoms = {p.product_code: p.uom for p in dataset.products}
         bad_caps = sum(
@@ -235,7 +238,7 @@ def audit_factory_data_dir(
 
     overall_passed = all(c.passed for c in criteria)
     return FactoryDataAuditReport(
-        data_dir=str(root),
+        data_dir=root.as_posix(),
         passed=overall_passed,
         criteria=criteria,
         file_row_counts=row_counts,

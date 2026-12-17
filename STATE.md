@@ -1,5 +1,5 @@
 # Durum (en fazla 30 satır)
-- Aktif kart: S5.1 / Faz 1 Keşif & Pilot Saha Hazırlığı (Pilot fabrika görüşmesi, saha verisi `S5.2` ve canlı pilot değerlendirmesi `S5.3` bekleniyor; yazılım tarafı Faz 2–10 tamamlandı)
+- Aktif kart: S5.1 / Faz 1 Keşif & Pilot Saha Hazırlığı (7 dosyalı `data/templates/` + `README.md` ve `docs/discovery/data-quality-report.md` baz raporu hazır; pilot fabrika görüşmesi, saha verisi `S5.2` ve canlı pilot değerlendirmesi `S5.3` bekleniyor)
 - Son tamamlanan: Faz 2–5 yazılımsal kapanışı (`PHASE_02`–`PHASE_05`) — ürün ailesi/ürün/operasyon/makine/yetkinlik/vardiya-tatil/rota/sipariş kalemi CRUD + uyumluluk ve değişiklik geçmişi (`master_data/service.py`, `PilotMasterDataPanel.tsx`)
 - Önceki tamamlananlar: Faz 10 (`PHASE_10_PILOT_HARDENING.md`), Faz 9 (`PHASE_09_DYNAMIC_RESCHEDULING.md`), Faz 8 (`PHASE_08_INTEGRATIONS.md`), Faz 7 (`PHASE_07_PREDICTION.md`), Faz 6 (`PHASE_06_EXECUTION_FEEDBACK.md`)
 - Bekleyen karar: yok (ADR-001/002/003 kabul edildi)
@@ -10,5 +10,5 @@
 - Son sentetik SLO kıyaslaması (`scripts/benchmark_pilot_slo.py`, gerçek fabrika KPI'sı değildir):
   - 40 eşzamanlı okuma: `p95=55.507 ms`, `262.93 req/s`, `0` hata; PG 17 probu (30x): `p95=0.998 ms`, `0` hata; CP-SAT 12 sentetik sipariş: `OPTIMAL` `1.133 s` (`cpu=5.672 s`, `0.285 MiB`)
 - Son tam paket kontrolü (sandboxed):
-  - Backend: `pytest` -> **113 passed, 36 skipped** (`TEST_DATABASE_URL` olmadan); `ruff` -> `All checks passed!`; `mypy src` -> `0 issues` (90 dosya)
+  - Backend: `pytest` -> **114 passed, 36 skipped** (`TEST_DATABASE_URL` olmadan); `ruff` -> `All checks passed!`; `mypy src` -> `0 issues` (90 dosya)
   - Frontend: `npm run typecheck`, `npm run test` (**19 passed** / 3 dosya), `npm run build` (56 modül temiz)
