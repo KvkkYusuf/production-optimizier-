@@ -27,6 +27,7 @@ from carpet_planner.api.execution_routes import router as execution_router
 from carpet_planner.api.import_routes import router as import_router
 from carpet_planner.api.integration_routes import router as integration_router
 from carpet_planner.api.inventory_routes import router as inventory_router
+from carpet_planner.api.master_data_routes import router as master_data_router
 from carpet_planner.api.ml_routes import router as ml_router
 from carpet_planner.api.ops_routes import router as ops_router
 from carpet_planner.api.optimization_routes import router as optimization_router
@@ -60,6 +61,7 @@ _NO_STORE_PREFIXES = (
     "/api/v1/rescheduling/",
     "/api/v1/integrations/",
     "/api/v1/ml/",
+    "/api/v1/master-data/",
 )
 _HTTP_LOGGER = logging.getLogger("carpet_planner.http")
 
@@ -142,7 +144,13 @@ def create_app(
             route_template = (
                 getattr(route, "path", "__unmatched__") if route is not None else "__unmatched__"
             )
-            resolved_metrics.record(request.method, str(route_template), 500, duration_ms)
+            resolved_metrics.record(
+                request.method,
+                str(route_template),
+                500,
+                duration_ms,
+                request_id=request_id,
+            )
             _HTTP_LOGGER.error(
                 format_structured_request_log(
                     request_id=request_id,
@@ -159,7 +167,13 @@ def create_app(
         route_template = (
             getattr(route, "path", "__unmatched__") if route is not None else "__unmatched__"
         )
-        resolved_metrics.record(request.method, str(route_template), status_code, duration_ms)
+        resolved_metrics.record(
+            request.method,
+            str(route_template),
+            status_code,
+            duration_ms,
+            request_id=request_id,
+        )
         _HTTP_LOGGER.info(
             format_structured_request_log(
                 request_id=request_id,
@@ -192,6 +206,7 @@ def create_app(
     application.include_router(rescheduling_router)
     application.include_router(integration_router)
     application.include_router(ml_router)
+    application.include_router(master_data_router)
 
     @application.get("/health", response_model=HealthResponse)
     def health() -> HealthResponse:

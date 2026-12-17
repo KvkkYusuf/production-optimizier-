@@ -2084,6 +2084,34 @@ describe("PilotWorkspace", () => {
         standard_write_p95_ms: 700,
         solver_submission_ms: 1000,
       },
+      stale_running_runs_count: 1,
+      alerts: [
+        {
+          code: "STALE_OPTIMIZATION_RUNS",
+          severity: "critical",
+          title: "Takılı Kalmış Optimizasyon İşi Var",
+          detail: "1 optimizasyon koşusu >15 dk süredir running durumunda.",
+          metric_value: 1,
+          threshold_value: 0,
+        },
+      ],
+      recent_errors: [],
+      security_posture: {
+        app_env: "development",
+        overall_status: "warn",
+        checks: [
+          {
+            key: "csrf_secret_strength",
+            status: "pass",
+            summary: "Session/CSRF signing secret meets minimum 16-byte length.",
+          },
+          {
+            key: "ot_read_only_enforced",
+            status: "pass",
+            summary: "OT/PLC integrations are read-only.",
+          },
+        ],
+      },
     };
     const auditPayload: AuditLogDto[] = [
       {
@@ -2098,14 +2126,102 @@ describe("PilotWorkspace", () => {
         created_at: "2026-12-16T09:30:00Z",
       },
     ];
+    const governancePayload = {
+      site_id: SITE_A1.id,
+      advisory_mode_enforced: true,
+      auto_activation_disabled: true,
+      self_approval_forbidden: true,
+      draft_plans_count: 2,
+      approved_plans_count: 1,
+      active_plans_count: 1,
+      feedback_count: 1,
+      uat_approved_count: 1,
+      uat_blocked_count: 0,
+      has_measured_baseline: true,
+      has_measured_pilot: true,
+      exit_blockers: [],
+    };
+    const kpiEvalPayload = {
+      site_id: SITE_A1.id,
+      baseline: {
+        id: "kpi-base",
+        site_id: SITE_A1.id,
+        label: "Baz Dönem",
+        period_type: "baseline",
+        data_source: "measured_factory",
+        period_start: "2026-12-01T00:00:00Z",
+        period_end: "2026-12-08T00:00:00Z",
+        measurement_method: "Manuel üretim defteri",
+        on_time_delivery_ratio: "0.7500",
+        machine_utilization_ratio: "0.7000",
+        makespan_minutes: 1500,
+        overtime_minutes: 240,
+        schedule_adherence_ratio: "0.7200",
+        scrap_rate_ratio: "0.0400",
+        energy_per_unit_kwh: "1.6000",
+        data_quality_notes: null,
+        recorded_by: "u-pm",
+        created_at: "2026-12-08T10:00:00Z",
+      },
+      pilot: {
+        id: "kpi-pilot",
+        site_id: SITE_A1.id,
+        label: "Pilot Dönem",
+        period_type: "pilot",
+        data_source: "measured_factory",
+        period_start: "2026-12-09T00:00:00Z",
+        period_end: "2026-12-16T00:00:00Z",
+        measurement_method: "Plan-vs-Actual KPI raporu",
+        on_time_delivery_ratio: "0.9000",
+        machine_utilization_ratio: "0.8200",
+        makespan_minutes: 1320,
+        overtime_minutes: 120,
+        schedule_adherence_ratio: "0.8800",
+        scrap_rate_ratio: "0.0250",
+        energy_per_unit_kwh: "1.4200",
+        data_quality_notes: null,
+        recorded_by: "u-pm",
+        created_at: "2026-12-16T10:00:00Z",
+      },
+      snapshots: [],
+      deltas: {
+        on_time_delivery_delta: 0.15,
+        machine_utilization_delta: 0.12,
+        makespan_minutes_delta: -180,
+        overtime_minutes_delta: -120,
+        schedule_adherence_delta: 0.16,
+        scrap_rate_delta: -0.015,
+        energy_per_unit_kwh_delta: -0.18,
+      },
+      is_real_factory_evaluated: true,
+      warnings: [],
+    };
+    const feedbackRows = [
+      {
+        id: "fb-1",
+        site_id: SITE_A1.id,
+        plan_id: null,
+        author_user_id: "u-pm",
+        author_name: "Mehmet Müdür",
+        author_role: "production_manager",
+        category: "uat_check",
+        workflow_area: "Plan Onayı ve Gantt",
+        outcome: "approved",
+        rating: 5,
+        summary: "Gantt planı vardiya ekipleri tarafından doğrulandı.",
+        details: {},
+        created_at: "2026-12-16T09:00:00Z",
+      },
+    ];
 
     let hasAuditRead = true;
     const requestedOpsUrls: string[] = [];
 
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
       if (url.includes("/api/v1/ops/") || url.includes("/api/v1/audit-logs")) {
-        requestedOpsUrls.push(url);
+        requestedOpsUrls.push(`${method} ${url}`);
       }
       if (url.endsWith("/api/v1/me")) {
         return makeJsonResponse({
@@ -2132,6 +2248,35 @@ describe("PilotWorkspace", () => {
       if (url.endsWith("/api/v1/ops/metrics")) {
         return makeJsonResponse(opsPayload);
       }
+      if (url.includes("/api/v1/ops/pilot/governance")) {
+        return makeJsonResponse(governancePayload);
+      }
+      if (url.includes("/api/v1/ops/pilot/kpi-evaluation")) {
+        return makeJsonResponse(kpiEvalPayload);
+      }
+      if (url.includes("/api/v1/ops/pilot/feedback") && method === "GET") {
+        return makeJsonResponse(feedbackRows);
+      }
+      if (url.includes("/api/v1/ops/pilot/feedback") && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        const created = {
+          id: "fb-2",
+          site_id: SITE_A1.id,
+          plan_id: null,
+          author_user_id: "u-pm",
+          author_name: "Mehmet Müdür",
+          author_role: "production_manager",
+          category: String(body.category ?? "uat_check"),
+          workflow_area: String(body.workflow_area ?? "Plan Onayı ve Gantt"),
+          outcome: String(body.outcome ?? "approved"),
+          rating: typeof body.rating === "number" ? body.rating : 5,
+          summary: String(body.summary ?? ""),
+          details: {},
+          created_at: "2026-12-17T10:00:00Z",
+        };
+        feedbackRows.unshift(created);
+        return makeJsonResponse(created, 201);
+      }
       if (url.includes("/api/v1/audit-logs")) {
         return makeJsonResponse(auditPayload);
       }
@@ -2151,8 +2296,28 @@ describe("PilotWorkspace", () => {
       expect(screen.getAllByText("SLO Uygun").length).toBe(2);
       expect(screen.getByText("plan_activate")).toBeInTheDocument();
       expect(screen.getByText(/5 toplam/)).toBeInTheDocument();
+      expect(screen.getByLabelText("Operasyonel Alarmlar")).toBeInTheDocument();
+      expect(screen.getByText("Takılı Kalmış Optimizasyon İşi Var")).toBeInTheDocument();
+      expect(screen.getByLabelText("Güvenlik Duruşu Tablosu")).toBeInTheDocument();
+      expect(screen.getByText("csrf_secret_strength")).toBeInTheDocument();
+      expect(screen.getByLabelText("Pilot KPI Karşılaştırma Tablosu")).toBeInTheDocument();
+      expect(screen.getByText("+15.0 puan")).toBeInTheDocument();
+      expect(screen.getByText("-180 dk")).toBeInTheDocument();
+      expect(screen.getByText(/Evet \(otomatik aktivasyon kapalı\)/)).toBeInTheDocument();
+      expect(screen.getByText("Gantt planı vardiya ekipleri tarafından doğrulandı.")).toBeInTheDocument();
     });
-    expect(requestedOpsUrls).toHaveLength(2);
+    expect(requestedOpsUrls).toHaveLength(5);
+
+    fireEvent.change(screen.getByLabelText("Geri Bildirim Özeti"), {
+      target: { value: "Operatör iş listesi vardiya devrinde onaylandı." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Geri Bildirim Kaydet" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("Operatör iş listesi vardiya devrinde onaylandı."),
+      ).toBeInTheDocument();
+    });
 
     // User without audit:read sees alert and triggers zero requests to ops/audit endpoints
     unmount();
@@ -2168,5 +2333,173 @@ describe("PilotWorkspace", () => {
       expect(screen.getByText(/denetim yetkisi \(`audit:read`\) gereklidir/i)).toBeInTheDocument();
     });
     expect(requestedOpsUrls).toHaveLength(0);
+  });
+
+  it("renders Ana Veri & Siparişler tab, creates product family, shows compatible machines & history, and hides write forms for viewer", async () => {
+    const families = [{ id: "fam-1", company_id: "comp-a", name: "Klasik", description: null }];
+    const products = [
+      {
+        id: "prod-1",
+        company_id: "comp-a",
+        family_id: "fam-1",
+        code: "H-KLASIK",
+        name: "Klasik Bej",
+        base_uom: "m2",
+        width_mm: null,
+        length_mm: null,
+        pattern_code: null,
+        color_code: null,
+        is_active: true,
+      },
+    ];
+    const ordersOverview = [
+      {
+        id: "ord-1",
+        site_id: SITE_A1.id,
+        order_no: "ORD-101",
+        customer_name: "Musteri A",
+        order_date: "2026-12-17",
+        requested_due_at: "2026-12-24T17:00:00Z",
+        priority: 2,
+        status: "open",
+        row_version: 1,
+        lines: [
+          {
+            id: "line-1",
+            line_no: 1,
+            product_id: "prod-1",
+            product_code: "H-KLASIK",
+            product_name: "Klasik Bej",
+            base_uom: "m2",
+            quantity: "100.0000",
+            completed_quantity: "25.0000",
+            remaining_quantity: "75.0000",
+            special_instructions: null,
+            routing_steps: [],
+            compatible_machines: ["L01", "L02"],
+            bom_materials: [
+              {
+                material_code: "YARN-01",
+                material_name: "Akrilik Iplik",
+                base_uom: "kg",
+                quantity_per_base_unit: "1.200000",
+                scrap_factor: "0.02000",
+              },
+            ],
+            compatibility_warnings: [],
+          },
+        ],
+        change_history: [
+          {
+            id: 5,
+            action: "add_line",
+            user_id: "u-planner",
+            old_values: null,
+            new_values: { line_no: 1 },
+            created_at: "2026-12-17T08:00:00Z",
+          },
+        ],
+      },
+    ];
+
+    let canWrite = true;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/api/v1/me")) {
+        return makeJsonResponse({
+          user: {
+            user_id: canWrite ? "u-planner" : "u-viewer",
+            company_id: "comp-a",
+            email: canWrite ? "planner@a.example" : "viewer@a.example",
+            full_name: canWrite ? "Ahmet Planlamacı" : "Veli İzleyici",
+            role: canWrite ? "planner" : "viewer",
+            site_ids: [SITE_A1.id],
+            permissions: canWrite
+              ? ["sites:read", "plans:read", "machines:read", "machines:write", "orders:read", "orders:write"]
+              : ["sites:read", "plans:read", "machines:read", "orders:read"],
+          },
+          csrf_token: "csrf-md-tok",
+        });
+      }
+      if (url.endsWith("/api/v1/sites")) {
+        return makeJsonResponse([SITE_A1]);
+      }
+      if (url.includes("/api/v1/plans") || url.includes("/api/v1/optimization-runs")) {
+        return makeJsonResponse([]);
+      }
+      if (url.endsWith("/api/v1/master-data/product-families") && method === "GET") {
+        return makeJsonResponse(families);
+      }
+      if (url.endsWith("/api/v1/master-data/product-families") && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { name: string };
+        const created = { id: "fam-2", company_id: "comp-a", name: body.name, description: null };
+        families.push(created);
+        return makeJsonResponse(created, 201);
+      }
+      if (url.endsWith("/api/v1/master-data/products")) {
+        return makeJsonResponse(products);
+      }
+      if (url.endsWith("/api/v1/master-data/operations")) {
+        return makeJsonResponse([]);
+      }
+      if (url.includes("/api/v1/machines")) {
+        return makeJsonResponse([]);
+      }
+      if (
+        url.includes("/capabilities") ||
+        url.includes("/shifts") ||
+        url.includes("/machine-shifts") ||
+        url.includes("/holidays") ||
+        url.includes("/operations")
+      ) {
+        return makeJsonResponse([]);
+      }
+      if (url.includes("/orders-overview")) {
+        return makeJsonResponse(ordersOverview);
+      }
+      return makeJsonResponse({ detail: "Unexpected" }, 500);
+    });
+
+    const { unmount } = render(<PilotWorkspace />);
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "Ana Veri & Siparişler" })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("tab", { name: "Ana Veri & Siparişler" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Klasik Bej")).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText("Ürün Ailesi Adı"), {
+      target: { value: "Yün Koleksiyon" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Aile Ekle" }));
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Yün Koleksiyon").length).toBeGreaterThanOrEqual(1);
+    });
+
+    fireEvent.click(screen.getByRole("tab", { name: /Siparişler & Kalemler/ }));
+    await waitFor(() => {
+      expect(screen.getByText(/ORD-101 — Musteri A/)).toBeInTheDocument();
+      expect(screen.getByText(/L01, L02/)).toBeInTheDocument();
+      expect(screen.getByText(/YARN-01/)).toBeInTheDocument();
+      expect(screen.getByText(/add_line/)).toBeInTheDocument();
+    });
+
+    // Viewer sees read-only notice and no write buttons
+    unmount();
+    canWrite = false;
+    render(<PilotWorkspace />);
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "Ana Veri & Siparişler" })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("tab", { name: "Ana Veri & Siparişler" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Salt okunur mod/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: "Aile Ekle" })).not.toBeInTheDocument();
   });
 });

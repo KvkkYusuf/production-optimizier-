@@ -136,6 +136,7 @@ def _benchmark_read_endpoints(
         buckets[i % concurrency].append(i)
 
     started_wall = time.perf_counter()
+    started_cpu = time.process_time()
     all_latencies: list[float] = []
     total_errors = 0
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
@@ -149,11 +150,13 @@ def _benchmark_read_endpoints(
             all_latencies.extend(lat)
             total_errors += err
     wall_seconds = max(1e-6, time.perf_counter() - started_wall)
+    cpu_seconds = max(0.0, time.process_time() - started_cpu)
 
     summary = summarize_latencies(all_latencies)
     summary["error_count"] = total_errors
     summary["throughput_rps"] = round(total_requests / wall_seconds, 2)
     summary["wall_seconds"] = round(wall_seconds, 3)
+    summary["cpu_seconds"] = round(cpu_seconds, 3)
     return summary
 
 
@@ -184,6 +187,7 @@ def _benchmark_compare_endpoint(
         buckets[i % concurrency].append(i)
 
     started_wall = time.perf_counter()
+    started_cpu = time.process_time()
     all_latencies: list[float] = []
     total_errors = 0
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
@@ -193,11 +197,13 @@ def _benchmark_compare_endpoint(
             all_latencies.extend(lat)
             total_errors += err
     wall_seconds = max(1e-6, time.perf_counter() - started_wall)
+    cpu_seconds = max(0.0, time.process_time() - started_cpu)
 
     summary = summarize_latencies(all_latencies)
     summary["error_count"] = total_errors
     summary["throughput_rps"] = round(total_writes / wall_seconds, 2)
     summary["wall_seconds"] = round(wall_seconds, 3)
+    summary["cpu_seconds"] = round(cpu_seconds, 3)
     return summary
 
 
@@ -225,8 +231,10 @@ def _benchmark_solver(
 
     tracemalloc.start()
     started = time.perf_counter()
+    started_cpu = time.process_time()
     result = solve_cpsat(synthetic_dataset, schedule_cfg, solver_cfg)
     wall_seconds = time.perf_counter() - started
+    cpu_seconds = max(0.0, time.process_time() - started_cpu)
     _, peak_bytes = tracemalloc.get_traced_memory()
     tracemalloc.stop()
 
@@ -242,6 +250,7 @@ def _benchmark_solver(
         "horizon_days": horizon_days,
         "status": result.status,
         "wall_runtime_seconds": round(wall_seconds, 3),
+        "cpu_seconds": round(cpu_seconds, 3),
         "solve_time_seconds": round(result.solve_time_seconds, 3),
         "objective_value": result.objective_value,
         "best_objective_bound": result.best_objective_bound,
@@ -251,10 +260,43 @@ def _benchmark_solver(
     }
 
 
+def _benchmark_database_probes(db_url: str, *, iterations: int = 30) -> dict[str, Any]:
+    from carpet_planner.db.base import create_db_engine
+    from sqlalchemy import text
+    from sqlalchemy.exc import SQLAlchemyError
+
+    engine = create_db_engine(db_url)
+    latencies: list[float] = []
+    errors = 0
+    started_wall = time.perf_counter()
+    try:
+        with engine.connect() as conn:
+            for _ in range(iterations):
+                started = time.perf_counter()
+                try:
+                    conn.execute(text("SELECT 1"))
+                    conn.execute(text("SELECT count(*) FROM production_plans"))
+                except (SQLAlchemyError, OSError, RuntimeError):
+                    errors += 1
+                finally:
+                    latencies.append((time.perf_counter() - started) * 1000.0)
+    finally:
+        engine.dispose()
+
+    wall_seconds = max(1e-6, time.perf_counter() - started_wall)
+    summary = summarize_latencies(latencies)
+    summary["status"] = "ok" if errors == 0 else "errors"
+    summary["error_count"] = errors
+    summary["throughput_rps"] = round(iterations / wall_seconds, 2)
+    summary["wall_seconds"] = round(wall_seconds, 3)
+    return summary
+
+
 def _render_markdown(report: dict[str, Any]) -> str:
     env = report["environment"]
     read_stats = report["read_api"]
     solver_stats = report["solver"]
+    db_probe = report["database_probe"]
     slo = report["slo_evaluation"]
     lines = [
         "# Sentetik SLO ve Yük Kıyaslama Raporu",
@@ -268,11 +310,18 @@ def _render_markdown(report: dict[str, Any]) -> str:
         "",
         "## Okuma API (`GET /health`, `GET /api/v1/demo/dataset`)",
         f"- p50: `{read_stats['p50_ms']} ms` | p95: `{read_stats['p95_ms']} ms` | p99: `{read_stats['p99_ms']} ms`",
-        f"- Throughput: `{read_stats['throughput_rps']} req/s` | Hata: `{read_stats['error_count']}`",
+        f"- Throughput: `{read_stats['throughput_rps']} req/s` | CPU: `{read_stats['cpu_seconds']} s` | Hata: `{read_stats['error_count']}`",
         "",
         "## CP-SAT Sentetik Ölçekleme",
         f"- Sipariş sayısı: `{solver_stats['target_orders']}` | Durum: `{solver_stats['status']}`",
-        f"- Süre: `{solver_stats['wall_runtime_seconds']} s` | Gap: `{solver_stats['gap_percent']}%` | Peak RAM (tracemalloc): `{solver_stats['peak_traced_memory_mib']} MiB`",
+        f"- Süre: `{solver_stats['wall_runtime_seconds']} s` | CPU: `{solver_stats['cpu_seconds']} s` | Gap: `{solver_stats['gap_percent']}%` | Peak RAM (tracemalloc): `{solver_stats['peak_traced_memory_mib']} MiB`",
+        "",
+        "## Veritabanı Havuz Probu",
+        (
+            f"- Durum: `{db_probe['status']}` | p50: `{db_probe.get('p50_ms')} ms` | p95: `{db_probe.get('p95_ms')} ms` | p99: `{db_probe.get('p99_ms')} ms`"
+            if db_probe.get("status") != "skipped_no_db_url"
+            else "- Durum: `skipped_no_db_url` (`--db-url` veya `--include-db` verilmedi)"
+        ),
         "",
         "## SLO Değerlendirmesi (`docs/04_PERFORMANCE_SLOS.md` §1)",
         f"- Okuma API p95 <= 500 ms: `{'PASS' if slo['read_p95_under_500ms'] else 'FAIL'}`",
@@ -300,6 +349,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=5.0,
         help="CP-SAT max time limit in seconds.",
     )
+    parser.add_argument("--db-url", type=str, default="", help="Optional PostgreSQL URL to probe.")
+    parser.add_argument(
+        "--include-db",
+        action="store_true",
+        help="Probe TEST_DATABASE_URL when --db-url is omitted.",
+    )
     parser.add_argument("--markdown-out", type=Path, help="Optional Markdown report output path.")
     return parser.parse_args(argv)
 
@@ -324,6 +379,15 @@ def main(argv: list[str] | None = None) -> int:
         solver_time_limit=max(0.5, args.solver_time_limit),
     )
 
+    resolved_db_url = args.db_url.strip()
+    if not resolved_db_url and args.include_db:
+        resolved_db_url = os.environ.get("TEST_DATABASE_URL", "").strip()
+    db_probe_stats = (
+        _benchmark_database_probes(resolved_db_url)
+        if resolved_db_url
+        else {"status": "skipped_no_db_url"}
+    )
+
     read_p95 = read_stats.get("p95_ms")
     write_p95 = write_stats.get("p95_ms") if write_stats is not None else None
     slo = evaluate_slo_targets(
@@ -331,6 +395,13 @@ def main(argv: list[str] | None = None) -> int:
         write_p95_ms=float(write_p95) if isinstance(write_p95, int | float) else None,
         solver_runtime_s=float(solver_stats["wall_runtime_seconds"]),
         solver_limit_s=max(0.5, args.solver_time_limit),
+    )
+
+    total_cpu_seconds = round(
+        float(read_stats["cpu_seconds"])
+        + (float(write_stats["cpu_seconds"]) if write_stats is not None else 0.0)
+        + float(solver_stats["cpu_seconds"]),
+        3,
     )
 
     report: dict[str, Any] = {
@@ -347,6 +418,11 @@ def main(argv: list[str] | None = None) -> int:
         "read_api": read_stats,
         "write_compare_api": write_stats,
         "solver": solver_stats,
+        "database_probe": db_probe_stats,
+        "resource_usage": {
+            "total_cpu_seconds": total_cpu_seconds,
+            "solver_peak_traced_memory_mib": solver_stats["peak_traced_memory_mib"],
+        },
         "slo_evaluation": slo,
     }
 

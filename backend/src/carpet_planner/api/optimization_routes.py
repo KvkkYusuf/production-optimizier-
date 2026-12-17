@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, NoReturn
 
-from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
@@ -27,12 +27,12 @@ from carpet_planner.db.models import OptimizationRun
 from carpet_planner.optimization.db_loader import IncompleteOptimizationDataError
 from carpet_planner.optimization.run_service import (
     cancel_optimization_run,
-    enqueue_optimization_run,
+    enqueue_optimization_run_idempotent,
     get_optimization_run,
     list_optimization_runs,
 )
 from carpet_planner.planning.lifecycle import InvalidPlanTransitionError
-from carpet_planner.tenancy.service import NotFoundError
+from carpet_planner.tenancy.service import ConflictError, NotFoundError
 
 router = APIRouter(prefix="/api/v1/optimization-runs", tags=["optimization"])
 
@@ -91,10 +91,24 @@ def _raise_opt_authz_error(
 def post_optimization_run(
     payload: OptimizationRunCreateRequest,
     request: Request,
+    response: Response,
     principal: CsrfProtectedPrincipal,
     db: DbSession,
 ) -> OptimizationRunResponse | JSONResponse:
     """Enqueue an asynchronous CP-SAT optimization run for an authorized site."""
+    header_idem = request.headers.get("Idempotency-Key")
+    clean_header_idem = header_idem.strip() if header_idem is not None else None
+    if (
+        clean_header_idem
+        and payload.idempotency_key is not None
+        and clean_header_idem != payload.idempotency_key
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="Idempotency-Key header and body field do not match",
+        )
+    effective_idem = clean_header_idem or payload.idempotency_key
+
     limiter = get_optimization_rate_limiter(request)
     client_ip = request.client.host if request.client is not None else "unknown"
     try:
@@ -108,7 +122,7 @@ def post_optimization_run(
 
     queue = get_optimization_queue(request)
     try:
-        run = enqueue_optimization_run(
+        run, replayed = enqueue_optimization_run_idempotent(
             db,
             principal,
             queue,
@@ -122,6 +136,7 @@ def post_optimization_run(
             random_seed=payload.random_seed,
             objective_config=payload.objective_config,
             duration_source=payload.duration_source,
+            idempotency_key=effective_idem,
         )
     except AuthorizationError as exc:
         _raise_opt_authz_error(db, principal, exc, target_site_id=payload.site_id)
@@ -130,11 +145,18 @@ def post_optimization_run(
             status_code=422,
             content={"detail": str(exc), "issues": list(exc.issues)},
         )
+    except ConflictError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="Idempotency-Key already used with different parameters",
+        ) from exc
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail="Resource not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    if replayed:
+        response.headers["X-Idempotent-Replay"] = "true"
     return _to_run_response(run)
 
 

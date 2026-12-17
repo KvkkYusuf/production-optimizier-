@@ -954,3 +954,130 @@ class RescheduleEvent(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=_NOW_DEFAULT
     )
+
+
+class PilotFeedbackEntry(Base):
+    __tablename__ = "pilot_feedback_entries"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["company_id", "site_id"],
+            ["sites.company_id", "sites.id"],
+            name="fk_pilot_feedback_company_site",
+        ),
+        CheckConstraint(
+            "category IN ('plan_review','operator_feedback','uat_check',"
+            "'data_quality','usability','incident')",
+            name="pilot_feedback_category",
+        ),
+        CheckConstraint(
+            "outcome IN ('approved','needs_adjustment','blocked','note')",
+            name="pilot_feedback_outcome",
+        ),
+        CheckConstraint(
+            "rating IS NULL OR (rating >= 1 AND rating <= 5)",
+            name="pilot_feedback_rating",
+        ),
+        Index("idx_pilot_feedback_site_time", "site_id", text("created_at DESC")),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), primary_key=True, server_default=_UUID_PK_DEFAULT
+    )
+    company_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("companies.id"), nullable=False
+    )
+    site_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("sites.id"), nullable=False
+    )
+    plan_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("production_plans.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    author_user_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("users.id"), nullable=False
+    )
+    author_role: Mapped[str] = mapped_column(String(30), nullable=False)
+    category: Mapped[str] = mapped_column(String(30), nullable=False)
+    workflow_area: Mapped[str] = mapped_column(String(60), nullable=False)
+    outcome: Mapped[str] = mapped_column(String(20), nullable=False)
+    rating: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    summary: Mapped[str] = mapped_column(String(300), nullable=False)
+    details: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=_NOW_DEFAULT
+    )
+
+
+class PilotKpiBaseline(Base):
+    __tablename__ = "pilot_kpi_baselines"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["company_id", "site_id"],
+            ["sites.company_id", "sites.id"],
+            name="fk_pilot_kpi_baselines_company_site",
+        ),
+        CheckConstraint(
+            "period_type IN ('baseline','pilot')",
+            name="pilot_kpi_period_type",
+        ),
+        CheckConstraint(
+            "data_source IN ('measured_factory','synthetic_demo')",
+            name="pilot_kpi_data_source",
+        ),
+        CheckConstraint(
+            "period_end > period_start",
+            name="pilot_kpi_period_range",
+        ),
+        CheckConstraint(
+            "(on_time_delivery_ratio IS NULL OR (on_time_delivery_ratio >= 0 AND on_time_delivery_ratio <= 1)) "
+            "AND (machine_utilization_ratio IS NULL OR (machine_utilization_ratio >= 0 AND machine_utilization_ratio <= 1)) "
+            "AND (schedule_adherence_ratio IS NULL OR (schedule_adherence_ratio >= 0 AND schedule_adherence_ratio <= 1)) "
+            "AND (scrap_rate_ratio IS NULL OR (scrap_rate_ratio >= 0 AND scrap_rate_ratio <= 1))",
+            name="pilot_kpi_ratios",
+        ),
+        CheckConstraint(
+            "(makespan_minutes IS NULL OR makespan_minutes >= 0) "
+            "AND (overtime_minutes IS NULL OR overtime_minutes >= 0) "
+            "AND (energy_per_unit_kwh IS NULL OR energy_per_unit_kwh >= 0)",
+            name="pilot_kpi_nonneg",
+        ),
+        Index(
+            "idx_pilot_kpi_baselines_site_period",
+            "site_id",
+            "period_type",
+            text("created_at DESC"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), primary_key=True, server_default=_UUID_PK_DEFAULT
+    )
+    company_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("companies.id"), nullable=False
+    )
+    site_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("sites.id"), nullable=False
+    )
+    label: Mapped[str] = mapped_column(String(120), nullable=False)
+    period_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    data_source: Mapped[str] = mapped_column(String(30), nullable=False)
+    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    measurement_method: Mapped[str] = mapped_column(String(400), nullable=False)
+    on_time_delivery_ratio: Mapped[Decimal | None] = mapped_column(Numeric(6, 4), nullable=True)
+    machine_utilization_ratio: Mapped[Decimal | None] = mapped_column(Numeric(6, 4), nullable=True)
+    makespan_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    overtime_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    schedule_adherence_ratio: Mapped[Decimal | None] = mapped_column(Numeric(6, 4), nullable=True)
+    scrap_rate_ratio: Mapped[Decimal | None] = mapped_column(Numeric(6, 4), nullable=True)
+    energy_per_unit_kwh: Mapped[Decimal | None] = mapped_column(Numeric(10, 4), nullable=True)
+    data_quality_notes: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    recorded_by: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("users.id"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=_NOW_DEFAULT
+    )

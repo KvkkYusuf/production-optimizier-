@@ -26,6 +26,7 @@ def test_no_secrets_private_keys_or_plc_write_libraries_in_source() -> None:
         *(REPO_ROOT / "backend" / "alembic").rglob("*.py"),
         REPO_ROOT / "backend" / "alembic.ini",
         REPO_ROOT / "docker-compose.yml",
+        REPO_ROOT / "deploy" / "docker-compose.prod.yml",
         *(REPO_ROOT / "scripts").rglob("*.py"),
     ]
     for path in files_to_scan:
@@ -52,6 +53,7 @@ def test_compliance_documentation_suite_present_and_non_empty() -> None:
         "PILOT_DATA_PROCESSING_AGREEMENT_TEMPLATE.md",
         "BACKUP_RESTORE_AND_INCIDENT_RUNBOOK.md",
         "PILOT_READINESS_CHECKLIST.md",
+        "PILOT_UAT_AND_TRAINING_GUIDE.md",
     )
     for filename in expected:
         doc = COMPLIANCE_DIR / filename
