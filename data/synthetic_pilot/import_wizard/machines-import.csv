@@ -1,0 +1,11 @@
+machine_code,name,machine_type,capacity_per_hour,capacity_uom,status
+WL01,Sentetik Dokuma Tezgahi WL01,DOKUMA,51.33,m2,available
+WL02,Sentetik Dokuma Tezgahi WL02,DOKUMA,51.33,m2,available
+WL03,Sentetik Dokuma Tezgahi WL03,DOKUMA,49.0,m2,available
+WL04,Sentetik Dokuma Tezgahi WL04,DOKUMA,49.0,m2,available
+WL05,Sentetik Dokuma Tezgahi WL05,DOKUMA,62.0,m2,available
+WL06,Sentetik Dokuma Tezgahi WL06,DOKUMA,62.0,m2,available
+CT01,Sentetik Apre Hatti CT01,APRE,150,m2,available
+CT02,Sentetik Apre Hatti CT02,APRE,160,m2,available
+FN01,Sentetik Bitirme Hatti FN01,BITIRME,180,m2,available
+FN02,Sentetik Bitirme Hatti FN02,BITIRME,190,m2,available

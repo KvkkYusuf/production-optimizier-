@@ -15,12 +15,13 @@ Halı üretim tesisleri için güvenli, denetlenebilir ve tesis kapsamlı üreti
 
 ## Hızlı Başlangıç
 
-### 1. Yerel Demo (Sentetik Veri)
+### 1. Yerel Demo ve Sentetik Laboratuvar Veri Seti (Sentetik Veri)
 ```powershell
 .\scripts\start_demo.ps1
 # End-to-end canlı HTTP provası (harici bağlantı gerektirmez):
 .\.venv\Scripts\python.exe scripts/rehearse_demo.py
 ```
+- Genişletilmiş 3 aşamalı (`WEAVE -> COAT -> FINISH`) sentetik laboratuvar seti (`12` ürün, `10` makine, `30` sipariş, doldurulmuş `.xlsx` çalışma kitabı ve Pilot UI `ImportWizard` CSV'leri): [`data/synthetic_pilot/`](data/synthetic_pilot/README.md) (`scripts/generate_synthetic_dataset.py` ile yeniden üretilir; `verified=false`, gerçek fabrika verisi değildir).
 
 ### 2. Faz 1 — Fabrika Keşfi ve Veri Toplama (`S5.2`)
 Elinde hazır Excel/CSV dosyası yoksa sahaya göndermek için boş çalışma kitabı hazır:

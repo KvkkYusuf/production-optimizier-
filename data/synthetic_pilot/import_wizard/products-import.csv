@@ -1,0 +1,13 @@
+product_code,name,base_uom,pattern_code,color_code,width_mm,length_mm
+SYN-KLASIK-BEJ,Sentetik Klasik Halı Bej,m2,KLASIK,BEJ,2000,3000
+SYN-KLASIK-BORDO,Sentetik Klasik Halı Bordo,m2,KLASIK,BORDO,2000,3000
+SYN-KLASIK-LACIVERT,Sentetik Klasik Halı Lacivert,m2,KLASIK,LACIVERT,2000,3000
+SYN-MODERN-GRI,Sentetik Modern Halı Gri,m2,MODERN,GRI,2000,3000
+SYN-MODERN-ANTRASIT,Sentetik Modern Halı Antrasit,m2,MODERN,ANTRASIT,2000,3000
+SYN-MODERN-BEJ,Sentetik Modern Halı Bej,m2,MODERN,BEJ,2000,3000
+SYN-SHAGGY-KREM,Sentetik Shaggy Halı Krem,m2,SHAGGY,KREM,2000,3000
+SYN-SHAGGY-GRI,Sentetik Shaggy Halı Gri,m2,SHAGGY,GRI,2000,3000
+SYN-SHAGGY-VIZON,Sentetik Shaggy Halı Vizon,m2,SHAGGY,VIZON,2000,3000
+SYN-AKRILIK-BEJ,Sentetik Akrilik Halı Bej,m2,AKRILIK,BEJ,2000,3000
+SYN-AKRILIK-KREM,Sentetik Akrilik Halı Krem,m2,AKRILIK,KREM,2000,3000
+SYN-AKRILIK-ANTRASIT,Sentetik Akrilik Halı Antrasit,m2,AKRILIK,ANTRASIT,2000,3000
