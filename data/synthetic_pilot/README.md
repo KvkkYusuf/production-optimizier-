@@ -29,3 +29,12 @@ Pilot web arayüzündeki `Excel / CSV Veri İçe Aktarma Sihirbazı` içinde sı
 1. `import_wizard/products-import.csv` (`Ürünler`)
 2. `import_wizard/machines-import.csv` (`Makineler`)
 3. `import_wizard/orders-import.csv` (`Siparişler`)
+
+## PostgreSQL Laboratuvar Tohumlama (`APP_ENV=production` Engelli)
+Tüm Pilot UI panellerini (Faz 2–10), stok/BOM analizini ve veritabanı destekli CP-SAT işçisini gerçek fabrika verisi olmadan yerelde denemek için:
+```powershell
+$env:DATABASE_URL = "<yerel-postgres-url>"
+$env:PILOT_BOOTSTRAP_PASSWORD = "<guclu-laboratuvar-parolasi>"
+.\.venv\Scripts\python.exe scripts/seed_synthetic_pilot_db.py
+```
+Bu komut idempotenttir (tekrar çalıştırıldığında mükerrer kayıt oluşturmaz) ve `APP_ENV=production` altında çalışmayı reddeder. Varsayılan hesaplar: `admin@syn-lab.local`, `manager@syn-lab.local`, `planner@syn-lab.local`.
