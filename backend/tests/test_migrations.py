@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -112,6 +114,18 @@ def test_alembic_offline_sql_generation_upgrade_and_downgrade(
     assert "DROP TABLE ml_model_versions" in down_sql
     assert "DROP TABLE companies" in down_sql
     assert "DROP TABLE audit_logs" in down_sql
+
+
+def test_alembic_cli_from_repo_root_offline() -> None:
+    proc = subprocess.run(
+        [sys.executable, "-m", "alembic", "-c", "backend/alembic.ini", "upgrade", "head", "--sql"],
+        cwd=BACKEND_DIR.parent,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"alembic CLI failed: {proc.stderr}"
+    assert "CREATE TABLE companies" in proc.stdout
 
 
 def _require_test_db_url() -> str:
