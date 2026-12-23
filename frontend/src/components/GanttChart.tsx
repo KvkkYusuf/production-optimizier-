@@ -290,7 +290,14 @@ export function GanttChart({
                             aria-hidden="true"
                           />
                         )}
-                        <span className="bar-label">
+                        <span
+                          className="bar-label"
+                          style={
+                            setupPct > 0 && setupPct < 70
+                              ? { marginLeft: `${setupPct}%` }
+                              : undefined
+                          }
+                        >
                           {op.order_no}
                           {op.is_late ? " !" : ""}
                         </span>

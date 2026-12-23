@@ -36,8 +36,8 @@ export function PilotLoginForm({ onLoginSuccess, baseUrl = "" }: PilotLoginFormP
   return (
     <section className="pilot-login-card" aria-label="Pilot Oturum Açma">
       <div className="pilot-banner">
-        <strong>PİLOT ÇALIŞMA ALANI</strong> — Sunucu kontrollü güvenli oturum (`HttpOnly`
-        çerez + CSRF korumalı). Demo verisiyle karıştırılmaz.
+        <strong>PİLOT ÇALIŞMA ALANI</strong> — Sunucu kontrollü güvenli oturum (
+        <code>HttpOnly</code> çerez + CSRF korumalı). Demo verisiyle karıştırılmaz.
       </div>
       <h2>Pilot Hesabı ile Giriş Yap</h2>
       <form className="pilot-form" onSubmit={(e) => void handleSubmit(e)}>

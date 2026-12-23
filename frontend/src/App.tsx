@@ -77,6 +77,13 @@ export function App() {
     void loadComparison(6);
   }, [loadComparison]);
 
+  useEffect(() => {
+    document.title =
+      workspaceMode === "pilot"
+        ? "Halı Üretim Planlama — Pilot Çalışma Alanı"
+        : "Halı Üretim Planlama — Demo Gantt & Karşılaştırma";
+  }, [workspaceMode]);
+
   const activePlan = useMemo(() => {
     if (!data) {
       return null;
@@ -115,7 +122,11 @@ export function App() {
       <header className="app-header">
         <div>
           <h1>Halı Üretim Planlama &amp; Optimizasyon</h1>
-          <p className="subtitle">EDD Baz Çizelge vs OR-Tools CP-SAT Karşılaştırma Çalışma Alanı</p>
+          <p className="subtitle">
+            {workspaceMode === "pilot"
+              ? "Çok Kiracılı Tesis Planlama, Onay, Üretim Takibi ve Optimizasyon Çalışma Alanı"
+              : "EDD Baz Çizelge vs OR-Tools CP-SAT Karşılaştırma Çalışma Alanı"}
+          </p>
         </div>
 
         <div className="header-controls">

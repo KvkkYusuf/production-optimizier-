@@ -198,9 +198,9 @@ def get_demo_dataset_summary(data_dir: Path | None = None) -> DemoDatasetSummary
     """Load the demo dataset and return summary metadata and warnings."""
     dataset, warnings = _load_valid_demo(data_dir)
     disclaimer = (
-        "Demo verisi - gercek fabrika verisi degildir"
+        "Demo verisi — gerçek fabrika verisi değildir"
         if dataset.is_demo_data
-        else "Dogrulanmis veri"
+        else "Doğrulanmış veri"
     )
     return DemoDatasetSummaryResponse(
         is_demo_data=dataset.is_demo_data,
@@ -231,17 +231,17 @@ def run_demo_comparison(
     comparison = compare_edd_vs_cpsat(dataset, config, solver_config)
 
     constraints_applied = [
-        "Makine-urun-operasyon uyumlulugu (ornegin Shaggy yalniz L03-L04)",
-        "Ayni makinede cakismama (tek is/anda)",
-        "Rota onceligi (WEAVE -> FINISH) ve minimum bekleme suresi (120 dk)",
+        "Makine-ürün-operasyon uyumluluğu (örneğin Shaggy yalnız L03-L04)",
+        "Aynı makinede çakışmama (tek iş/anda)",
+        "Rota önceliği (WEAVE → FINISH) ve minimum bekleme süresi (120 dk)",
         "Vardiya takvimi (Pzt-Cmt 08:00-00:00, Pazar duraklama, saat dilimi Europe/Istanbul)",
-        "Sira bagimli desen/renk degisim hazirlik suresi matrisi",
-        "Siparis oncelik agirlikli gecikme ve makespan amac fonksiyonu",
+        "Sıra bağımlı desen/renk değişim hazırlık süresi matrisi",
+        "Sipariş öncelik ağırlıklı gecikme ve makespan amaç fonksiyonu",
     ]
     if request.include_downtime:
-        constraints_applied.append("Planli/ plansiz durus pencereleri takvimden dusuldu")
+        constraints_applied.append("Planlı/plansız duruş pencereleri takvimden düşüldü")
     else:
-        constraints_applied.append("Ariza/durus pencereleri bu karsilastirmada devre disi")
+        constraints_applied.append("Arıza/duruş pencereleri bu karşılaştırmada devre dışı")
 
     deltas_dto: ComparisonDeltasDto | None = None
     if (
@@ -319,9 +319,9 @@ def run_demo_reschedule(
     )
 
     disclaimer = (
-        "Demo verisi - gercek fabrika basarisi degildir"
+        "Demo verisi — gerçek fabrika başarısı değildir"
         if dataset.is_demo_data
-        else "Dogrulanmis veri"
+        else "Doğrulanmış veri"
     )
     return DemoRescheduleResponse(
         is_demo_data=dataset.is_demo_data,

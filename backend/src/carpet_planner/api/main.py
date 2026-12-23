@@ -219,14 +219,14 @@ def create_app(
                 mode="pilot",
                 version=__version__,
                 data_disclaimer=(
-                    "Pilot ortami - dogrulanmamis sentetik veriler uretim karari icin kullanilmaz"
+                    "Pilot ortamı — doğrulanmamış sentetik veriler üretim kararı için kullanılmaz"
                 ),
             )
         return HealthResponse(
             status="ok",
             mode="demo",
             version=__version__,
-            data_disclaimer="Demo verisi - gercek fabrika verisi degildir",
+            data_disclaimer="Demo verisi — gerçek fabrika verisi değildir",
         )
 
     @application.get("/health/ready", response_model=ReadinessResponse)

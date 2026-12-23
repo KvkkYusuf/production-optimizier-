@@ -154,9 +154,9 @@ def compare_plans(
     """Compare an EDD baseline plan against a CP-SAT solve result on identical inputs."""
     baseline_kpi = compute_plan_kpis(dataset, baseline_plan, config)
     disclaimer = (
-        "Demo verisi - gercek fabrika basarisi degildir"
+        "Demo verisi — gerçek fabrika başarısı değildir"
         if dataset.is_demo_data
-        else "Dogrulanmis veri"
+        else "Doğrulanmış veri"
     )
     plan_start = config.plan_start_utc.astimezone(UTC)
 
