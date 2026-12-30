@@ -73,3 +73,25 @@ GitHub Actions [52820760832](https://github.com/KvkkYusuf/production-optimizier-
 [CI 52821269073](https://github.com/KvkkYusuf/production-optimizier-/actions/runs/52821269073) PostgreSQL, Redis ve proxy yeniden tarama: 0 bloklayıcı, 0 unfixed HIGH. Backend raporunda doğrudan kurulu setuptools 84.2.1 yanında pip'in gömülü SBOM'unda setuptools 70.3.0 (CVE-2025-47273) bulundu; gate bunu doğru şekilde blokladı. Uygulama paket kurulumu ve pip check tamamlandıktan sonra runtime imajından pip kaldırılıyor (build zamanı kurulum korunur, runtime'a paket yüklenmez). Tarama istisnası/ignore eklenmedi. 53 düzeltilmemiş Debian HIGH kaydı ayrıca takip edilir; yayın öncesi risk değerlendirmesi ve aynı taranmış imaj digestlerinin onayı gerekir.
 
 İlk tam yerel testte 187 geçti, 1 başarısız: lab'da DATABASE_URL verilmişken test demo modunu bekliyordu. Demo health testinde dev modu ve DB URL yokluğu açıkça izole edildi; health 3/3 tekrar geçti. Tüm paket uygun ortamla yeniden çalışıyor.
+
+## R3.1 nihai tekrar ve karar (30.12.2026)
+
+Tüm denemelerin iki profilli p50/p95/p99 sonuçları, hata sayıları, throughput, submit ve mevcutsa RSS: [R3_1_BENCHMARK_RESULTS.json](R3_1_BENCHMARK_RESULTS.json). 10 tam koşu (her koşu 10k/10 kullanıcı + 100k/50 kullanıcı); başarısız denemeler dahil.
+
+| 100k/5 tesis/50 kullanıcı; thread istemci | API read p95 | API write p95 | E2E read/write p95 | Submit | Hata |
+|---|---:|---:|---:|---:|---:|
+| 4 süreç, 3 pool + 0 overflow | 909,29 | 1058,22 | 1039,95 / 1123,75 | 100,29 | 1/600 |
+| 6 süreç, 2 pool + 0 overflow | 646,60 | 607,13 | 913,37 / 870,32 | 263,68 | 0/600 |
+| 8 süreç, 2 pool + 0 overflow | 501,35 | 319,22 | 748,74 / 410,37 | 528,74 | 0/600 |
+| 6 süreç, 2 pool + 0 overflow, deneysel uvloop/httptools | 609,45 | 578,91 | 821,64 / 703,12 | 276,91 | 0/600 |
+| 8 süreç, 2 pool + 0 overflow (tekrar) | 614,98 | 526,17 | 765,09 / 599,48 | 86,20 | 0/600 |
+
+En iyi 8 süreç koşusunda önceki 4 süreç/thread tabanına göre p95 read %63,9 ve write %72,6 daha düşük; read 113,74/s (önceki 39,12/s). Bu kapasite + kod karşılaştırmasıdır, yalnız kod kazancı değildir. Aynı 4 süreçte kod kazancı %37,1/%29,5. 8 sürecin API+supervisor RSS toplamı ~1495 MiB (4 süreç son kod ~774 MiB), 16 azami DB bağlantısı. 8 süreçte hedef read 500 ms: ilk deneme 1,35 ms üzeri, tekrar 114,98 ms üzeri. İki deneme de büyüme SLO'yu **GEÇMEDİ**; her ikisinde write 700 ms ve submit 1000 ms geçti; 10k 8 süreç denemeleri tüm API/E2E hedeflerini geçti. Dört süreç dar havuz denemesinde bir hatanın nedeni tekil istek izi olmadığından kesinleştirilemedi; bu ayar seçilmedi. Deneysel native HTTP bağımlılıkları yalnız lab'da kuruldu, kaynak/üretim imajına eklenmedi. Üretim çalışma süreci/pool varsayılanları değiştirilmedi.
+
+### Nihai gerçek CI ve imaj taraması
+
+Runtime commit [57350e6f](https://github.com/KvkkYusuf/production-optimizier-/commit/57350e6f87f483c3abb3e4d7fdc31162e1491d23), [Actions 52821798549](https://github.com/KvkkYusuf/production-optimizier-/actions/runs/52821798549): **7/7 iş başarılı**.
+- Yerel full 188 passed/0 failed/0 skipped, 3 deprecation uyarısı; CI 188 passed/3 uyarı, Ruff, Mypy 94 kaynak dosya, migration round-trip, pip-audit (bilinen açık yok) ve demo 4/4. Frontend 22/22, TS/build ve npm audit 0 açık.
+- Yeni hardened PostgreSQL/Redis/proxy/backend imajları gerçek Trivy taramasında **0 CRITICAL ve 0 düzeltilebilir HIGH**. PG/Redis/proxy ayrıca 0 unfixed HIGH; backend Debian 13.8 üzerinde 53 unfixed HIGH paket-bulgu kaydı (16 farklı CVE, 21 paket; util-linux, libc, sqlite, ncurses, dpkg, systemd, vb.). Tarama istisnası yok; güncelleme sürümü olmadığı için risk incelemesi ve takip açık. Backend runtime pip kaldırılması sonrası eski vendored setuptools bulgusu yok.
+- İzole production-like Compose: sertifika/hostname doğrulamalı PostgreSQL/Redis TLS, auth, en az ayrıcalıklı rollerde DDL ve audit redleri, HTTPS enqueue, worker restart, draft ve insan onay/aktivasyonu, yedekten dönüş 35 tablo / 125029 B / 4,494 s. Gerçek fabrika veya dış erişim yok.
+- CI başarısı saha kabulü anlamına gelmez. R3 büyüme read p95 açık, E2E p95 read 500 ms hedefi de açık. Ayrılmış yük üreticisi + staging donanımı, DB wait-event/pool profili, derin liste için keyset, tekrarlı browser INP/field p75 ve birleştirilmiş süreç metrikleri için ayrı kapasite kabulü. Gerçek saha verisi/operasyon UAT ve üstteki unfixed HIGH risk değerlendirmesi gerekir. Main ve canlı ortam değiştirilmedi.
