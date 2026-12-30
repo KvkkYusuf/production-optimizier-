@@ -116,7 +116,7 @@ services:
     environment:
       APP_ENV: production
       COOKIE_SECURE: "true"
-      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL}
+      DATABASE_URL: ${WORKER_DATABASE_URL:?set WORKER_DATABASE_URL}
       REDIS_URL: ${REDIS_URL:?set authenticated rediss REDIS_URL}
       SESSION_CSRF_SECRET: ${SESSION_CSRF_SECRET:?set SESSION_CSRF_SECRET}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:?set ALLOWED_ORIGINS}
@@ -134,6 +134,11 @@ services:
         condition: service_healthy
     networks:
       - app_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "from carpet_planner.auth.redis_rate_limiter import RedisRateLimitBackend; from carpet_planner.db.base import create_db_engine; from sqlalchemy import text; RedisRateLimitBackend(b'health').ping(); e=create_db_engine(); c=e.connect(); c.execute(text('SELECT 1')); c.close(); e.dispose()"]
+      interval: 20s
+      timeout: 8s
+      retries: 5
     logging: *default-logging
 
   proxy:
@@ -144,8 +149,8 @@ services:
     security_opt:
       - no-new-privileges:true
     ports:
-      - "80:80"
-      - "443:443"
+      - "${PROXY_BIND_ADDRESS:-127.0.0.1}:${PROXY_HTTP_PORT:-80}:80"
+      - "${PROXY_BIND_ADDRESS:-127.0.0.1}:${PROXY_HTTPS_PORT:-443}:443"
     volumes:
       - ./certs/fullchain.pem:/etc/nginx/certs/fullchain.pem:ro
       - ./certs/privkey.pem:/etc/nginx/certs/privkey.pem:ro

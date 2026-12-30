@@ -16,7 +16,7 @@ from time import monotonic, sleep
 import pytest
 from alembic.config import Config
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select, text
+from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from alembic import command
@@ -904,3 +904,74 @@ def test_real_redis_and_separate_worker_to_draft(pg_factory: sessionmaker[Sessio
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=5)
+
+
+def test_reclaimed_attempt_cannot_commit_stale_draft_pg(
+    pg_factory: sessionmaker[Session], world: OptWorld, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from carpet_planner.worker import optimization_worker as worker_mod
+
+    queue = RecordingOptimizationQueue()
+    with _client(pg_factory, queue=queue) as client:
+        csrf = _login(client, "planner@a.example")
+        response = client.post("/api/v1/optimization-runs", headers={"X-CSRF-Token": csrf}, json={
+            "site_id": str(world.site_a1_id), "plan_name": "Fenced attempt",
+            "horizon_start": "2026-12-14T05:00:00Z", "horizon_end": "2026-12-19T05:00:00Z",
+            "order_ids": [str(world.ord_a1_id)], "max_time_seconds": 5.0,
+        })
+        assert response.status_code == 202, response.text
+        run_id = uuid.UUID(response.json()["id"])
+    real_solve = worker_mod.solve_cpsat
+
+    def supersede(*args: object, **kwargs: object) -> object:
+        with pg_factory() as session:
+            row = session.get(OptimizationRun, run_id)
+            assert row is not None and row.status == "running"
+            row.parameters = {**row.parameters, "attempt_count": 2}
+            session.commit()
+        # Simulate a native solver returning after its claim was superseded,
+        # including a solver that did not observe the cancellation callback.
+        kwargs.pop("cancel_check", None)
+        return real_solve(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(worker_mod, "solve_cpsat", supersede)
+    assert execute_optimization_run(pg_factory, run_id) == "running"
+    with pg_factory() as session:
+        row = session.get(OptimizationRun, run_id)
+        assert row is not None and row.plan_id is None and row.parameters["attempt_count"] == 2
+        assert session.scalar(select(func.count()).select_from(ProductionPlan).where(
+            ProductionPlan.site_id == world.site_a1_id
+        )) == 0
+
+
+def test_broker_failure_idempotent_redelivery_pg(
+    pg_factory: sessionmaker[Session], world: OptWorld,
+) -> None:
+    class FlakyQueue(RecordingOptimizationQueue):
+        fail = True
+
+        def enqueue_run(self, run_id: uuid.UUID) -> None:
+            if self.fail:
+                raise OSError("synthetic broker outage")
+            super().enqueue_run(run_id)
+
+    queue = FlakyQueue()
+    with _client(pg_factory, queue=queue) as client:
+        csrf = _login(client, "planner@a.example")
+        headers = {"X-CSRF-Token": csrf, "Idempotency-Key": "broker-recovery"}
+        payload = {
+            "site_id": str(world.site_a1_id), "plan_name": "Broker recovery",
+            "horizon_start": "2026-12-14T05:00:00Z", "horizon_end": "2026-12-19T05:00:00Z",
+            "order_ids": [str(world.ord_a1_id)], "max_time_seconds": 5.0,
+        }
+        first = client.post("/api/v1/optimization-runs", headers=headers, json=payload)
+        assert first.status_code == 503
+        run_id = uuid.UUID(first.json()["run_id"])
+        assert "synthetic broker outage" not in first.text
+        queue.fail = False
+        replay = client.post("/api/v1/optimization-runs", headers=headers, json=payload)
+        assert replay.status_code == 202 and replay.json()["id"] == str(run_id)
+        assert replay.headers["X-Idempotent-Replay"] == "true"
+        assert queue.enqueued_run_ids == [run_id]
+        assert client.post("/api/v1/optimization-runs", headers=headers, json=payload).status_code == 202
+        assert queue.enqueued_run_ids == [run_id]

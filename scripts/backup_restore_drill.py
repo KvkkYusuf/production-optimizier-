@@ -62,10 +62,10 @@ class PgTarget:
             capture_output=True,
             check=False,
             env=os.environ.copy(),
+            timeout=180,
         )
         if proc.returncode != 0:
-            err = proc.stderr.decode("utf-8", errors="replace").strip()
-            raise RuntimeError(f"{binary} failed (exit {proc.returncode}): {err}")
+            raise RuntimeError(f"{binary} failed (exit {proc.returncode}); inspect private service logs.")
         return proc.stdout
 
 
@@ -112,10 +112,13 @@ def run_backup_restore_drill(
     """Dump source_db, restore into temporary restore_db, compare schema and row counts."""
     start = time.monotonic()
     src_db = validate_pg_identifier(source_db, "source database")
+    validate_pg_identifier(target.user, "user")
     dst_db = validate_pg_identifier(restore_db, "restore database")
     if src_db == dst_db:
         raise ValueError("restore_db must differ from source_db")
 
+    if _query_scalar_lines(target, "postgres", f"SELECT 1 FROM pg_database WHERE datname = '{dst_db}';"):
+        raise ValueError("Restore database already exists; choose a new disposable name.")
     src_alembic, src_counts = _collect_db_state(target, src_db)
     dump_bytes = target.run(
         "pg_dump",
@@ -126,18 +129,8 @@ def run_backup_restore_drill(
     with tempfile.TemporaryDirectory(prefix="carpet_drill_") as tmp_dir:
         temp_path = Path(tmp_dir) / "backup.dump"
         temp_path.write_bytes(dump_bytes)
+        created = False
         try:
-            target.run(
-                "psql",
-                [
-                    "-d",
-                    "postgres",
-                    "-v",
-                    "ON_ERROR_STOP=1",
-                    "-c",
-                    f'DROP DATABASE IF EXISTS "{dst_db}";',
-                ],
-            )
             target.run(
                 "psql",
                 [
@@ -150,6 +143,7 @@ def run_backup_restore_drill(
                 ],
             )
 
+            created = True
             target.run(
                 "pg_restore",
                 ["--no-owner", "--no-privileges", "--exit-on-error", "-d", dst_db],
@@ -183,17 +177,15 @@ def run_backup_restore_drill(
                 "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
                 f"WHERE datname = '{dst_db}' AND pid <> pg_backend_pid();"
             )
-            try:
-                target.run("psql", ["-d", "postgres", "-c", terminate_sql])
-                target.run(
-                    "psql",
-                    ["-d", "postgres", "-c", f'DROP DATABASE IF EXISTS "{dst_db}";'],
-                )
-            except (RuntimeError, OSError) as cleanup_exc:
-                print(
-                    f"Warning: temporary restore database cleanup issue: {cleanup_exc}",
-                    file=sys.stderr,
-                )
+            if created:
+                try:
+                    target.run("psql", ["-d", "postgres", "-c", terminate_sql])
+                    target.run(
+                        "psql",
+                        ["-d", "postgres", "-c", f'DROP DATABASE "{dst_db}";'],
+                    )
+                except (RuntimeError, OSError):
+                    print("Warning: temporary restore database cleanup issue.", file=sys.stderr)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -222,7 +214,7 @@ def main(argv: list[str] | None = None) -> int:
             source_db=source_db,
             restore_db=restore_db,
         )
-    except (RuntimeError, ValueError, OSError) as exc:
+    except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as exc:
         print(json.dumps({"status": "failed", "error": str(exc)}, indent=2), file=sys.stderr)
         return 1
 

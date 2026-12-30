@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from carpet_planner.audit.service import record_audit_event
@@ -84,6 +84,15 @@ def _verify_worker_requester(db: Session, *, run: OptimizationRun, site: Site) -
         )
     )
     return user_site is not None
+
+
+def _owns_attempt(run: OptimizationRun, attempt_count: int) -> bool:
+    """A reclaimed/retried worker may never publish results from its superseded claim."""
+    return (
+        run.plan_id is None
+        and run.status == "running"
+        and run.parameters.get("attempt_count") == attempt_count
+    )
 
 
 def execute_optimization_run(
@@ -183,7 +192,7 @@ def execute_optimization_run(
                     err_run = err_db.scalar(
                         select(OptimizationRun).where(OptimizationRun.id == run_id).with_for_update()
                     )
-                    if err_run is not None and err_run.status == "running":
+                    if err_run is not None and _owns_attempt(err_run, attempt_count):
                         err_run.status = "failed"
                         err_run.infeasibility_report = {
                             "code": "INCOMPLETE_DATA",
@@ -204,7 +213,7 @@ def execute_optimization_run(
                 )
                 if stale_run is None:
                     return "missing"
-                if stale_run.status != "running":
+                if not _owns_attempt(stale_run, attempt_count):
                     return stale_run.status
                 stale_run.status = "failed"
                 stale_run.completed_at = datetime.now(UTC)
@@ -231,10 +240,8 @@ def execute_optimization_run(
                 return False
             last_cancel_poll = now_mono
             with session_factory() as check_db:
-                status_val = check_db.scalar(
-                    select(OptimizationRun.status).where(OptimizationRun.id == run_id)
-                )
-                if status_val == "cancelled":
+                current_run = check_db.get(OptimizationRun, run_id)
+                if current_run is None or not _owns_attempt(current_run, attempt_count):
                     cached_cancelled = True
             return cached_cancelled
 
@@ -264,7 +271,7 @@ def execute_optimization_run(
             err_run = err_db.scalar(
                 select(OptimizationRun).where(OptimizationRun.id == run_id).with_for_update()
             )
-            if err_run is not None and err_run.status == "running" and err_run.plan_id is None:
+            if err_run is not None and _owns_attempt(err_run, attempt_count):
                 if attempt_count < max_attempts:
                     err_run.status = "queued"
                     err_run.infeasibility_report = {
@@ -315,7 +322,7 @@ def execute_optimization_run(
         )
         if run is None:
             return "missing"
-        if run.plan_id is not None:
+        if not _owns_attempt(run, attempt_count):
             db.commit()
             return run.status
 
@@ -326,7 +333,21 @@ def execute_optimization_run(
             return "missing"
 
         now_utc = datetime.now(UTC)
-        if run.status == "cancelled" or result.status == "CANCELLED":
+        if not _verify_worker_requester(db, run=run, site=site_locked):
+            run.status = "failed"
+            run.completed_at = now_utc
+            run.infeasibility_report = {
+                "code": "AUTHORIZATION_REVOKED",
+                "message": "Requester is no longer authorized for site.",
+            }
+            record_audit_event(
+                db, company_id=company_id, user_id=run.requested_by,
+                entity_type="optimization_run", entity_id=run.id,
+                action="auth_rejected", new_values={"status": "failed"},
+            )
+            db.commit()
+            return "failed"
+        if result.status == "CANCELLED":
             run.status = "cancelled"
             run.runtime_seconds = Decimal(f"{elapsed_sec:.3f}")
             run.completed_at = run.completed_at or now_utc
@@ -470,24 +491,32 @@ def reclaim_stale_running_runs(
     stale_after_seconds: int = 900,
     actor_user_id: uuid.UUID | None = None,
     now: datetime | None = None,
+    allowed_site_ids: frozenset[uuid.UUID] | None = None,
 ) -> list[dict[str, Any]]:
-    """Re-queue or fail company-scoped optimization runs stuck in 'running' past threshold."""
+    """Reclaim stale running/queued jobs and return bounded, site-scoped redrive candidates."""
     if stale_after_seconds < 60 or stale_after_seconds > 86400:
         raise ValueError("stale_after_seconds must be between 60 and 86400.")
     current_time = now if now is not None else datetime.now(UTC)
     cutoff = current_time - timedelta(seconds=stale_after_seconds)
 
-    running_rows = list(
-        db.scalars(
-            select(OptimizationRun)
-            .join(Site, Site.id == OptimizationRun.site_id)
-            .where(
-                Site.company_id == company_id,
-                OptimizationRun.status == "running",
-            )
-            .with_for_update()
-        )
+    last_attempt = OptimizationRun.parameters["last_attempt_at"].as_string()
+    last_redrive = OptimizationRun.parameters["last_redrive_at"].as_string()
+    cutoff_text = cutoff.astimezone(UTC).isoformat()
+    stmt = (
+        select(OptimizationRun)
+        .join(Site, Site.id == OptimizationRun.site_id)
+        .where(Site.company_id == company_id,
+               OptimizationRun.status.in_(("running", "queued")),
+               OptimizationRun.plan_id.is_(None),
+               OptimizationRun.created_at <= cutoff,
+               or_(last_attempt.is_(None), last_attempt <= cutoff_text),
+               or_(OptimizationRun.status == "running", last_redrive.is_(None), last_redrive <= cutoff_text))
+        .order_by(OptimizationRun.created_at, OptimizationRun.id)
+        .limit(200)
     )
+    if allowed_site_ids is not None:
+        stmt = stmt.where(OptimizationRun.site_id.in_(allowed_site_ids))
+    running_rows = db.scalars(stmt.with_for_update(of=OptimizationRun, skip_locked=True)).all()
 
     reclaimed: list[dict[str, Any]] = []
     for run in running_rows:
@@ -495,6 +524,15 @@ def reclaim_stale_running_runs(
         if attempt_ts > cutoff:
             continue
         params = dict(run.parameters)
+        if run.status == "queued":
+            raw_dispatch = params.get("last_redrive_at")
+            if isinstance(raw_dispatch, str):
+                try:
+                    if datetime.fromisoformat(raw_dispatch) > cutoff:
+                        continue
+                except ValueError:
+                    pass
+        old_status = run.status
         attempt_count = int(params.get("attempt_count") or 0)
         max_attempts = max(1, int(params.get("max_attempts") or 3))
 
@@ -518,6 +556,7 @@ def reclaim_stale_running_runs(
             }
             new_status = "failed"
 
+        run.parameters = {**params, "last_redrive_at": current_time.isoformat()}
         record_audit_event(
             db,
             company_id=company_id,
@@ -525,7 +564,7 @@ def reclaim_stale_running_runs(
             entity_type="optimization_run",
             entity_id=run.id,
             action="stale_run_reclaimed",
-            old_values={"status": "running"},
+            old_values={"status": old_status},
             new_values={
                 "status": new_status,
                 "attempt_count": attempt_count,
@@ -541,6 +580,8 @@ def reclaim_stale_running_runs(
                 "max_attempts": max_attempts,
             }
         )
+        if len(reclaimed) >= 100:
+            break
 
     if reclaimed:
         db.commit()

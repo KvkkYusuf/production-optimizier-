@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+from threading import Lock
 from typing import Annotated, cast
 
 from fastapi import Depends, HTTPException, Request
@@ -48,17 +49,24 @@ def get_optimization_queue(request: Request) -> OptimizationJobQueue:
     return queue
 
 
-def get_db(request: Request) -> Generator[Session, None, None]:
-    """Yield a SQLAlchemy Session, initializing lazily from DATABASE_URL if needed."""
+def get_or_create_session_factory(request: Request) -> sessionmaker[Session]:
     factory = cast(sessionmaker[Session] | None, request.app.state.session_factory)
     if factory is None:
-        try:
-            engine = create_db_engine()
-        except RuntimeError as exc:
-            raise HTTPException(status_code=503, detail="Database is not configured") from exc
-        factory = create_session_factory(engine)
-        request.app.state.session_factory = factory
+        lock = cast(Lock, request.app.state.session_factory_lock)
+        with lock:
+            factory = cast(sessionmaker[Session] | None, request.app.state.session_factory)
+            if factory is None:
+                factory = create_session_factory(create_db_engine())
+                request.app.state.session_factory = factory
+    return factory
 
+
+def get_db(request: Request) -> Generator[Session, None, None]:
+    """Yield one session per request, using a single lazily initialized connection pool."""
+    try:
+        factory = get_or_create_session_factory(request)
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail="Database is not configured") from exc
     with factory() as session:
         yield session
 

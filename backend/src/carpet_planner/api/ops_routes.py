@@ -8,12 +8,19 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Literal, NoReturn, cast
 
+from dramatiq.errors import BrokerError
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field
+from redis.exceptions import RedisError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from carpet_planner.api.auth_deps import CsrfProtectedPrincipal, CurrentPrincipal, DbSession
+from carpet_planner.api.auth_deps import (
+    CsrfProtectedPrincipal,
+    CurrentPrincipal,
+    DbSession,
+    get_optimization_queue,
+)
 from carpet_planner.audit.service import record_audit_event
 from carpet_planner.auth.rbac import AuthorizationError, Permission, Principal, require_permission
 from carpet_planner.auth.service import AuthSettings
@@ -145,6 +152,7 @@ class ReclaimedRunItemResponse(BaseModel):
     new_status: str
     attempt_count: int
     max_attempts: int
+    dispatch_status: Literal["sent", "failed", "not_required"] = "not_required"
 
 
 class ReclaimStaleRunsResponse(BaseModel):
@@ -543,6 +551,7 @@ def get_ops_metrics(
 
 @router.post("/reclaim-stale-runs", response_model=ReclaimStaleRunsResponse)
 def post_reclaim_stale_runs(
+    request: Request,
     principal: CsrfProtectedPrincipal,
     db: DbSession,
     stale_after_seconds: int = Query(default=900, ge=60, le=86400),
@@ -558,7 +567,18 @@ def post_reclaim_stale_runs(
         company_id=principal.company_id,
         stale_after_seconds=stale_after_seconds,
         actor_user_id=principal.user_id,
+        allowed_site_ids=principal.allowed_site_ids,
     )
+    # SQL claim is committed before enqueue. Duplicate delivery is safe; failed sends
+    # remain queued for a later authorized redrive after the threshold.
+    for item in reclaimed:
+        item["dispatch_status"] = "not_required"
+        if item["new_status"] == "queued":
+            try:
+                get_optimization_queue(request).enqueue_run(item["run_id"])
+                item["dispatch_status"] = "sent"
+            except (BrokerError, RedisError, OSError, RuntimeError):
+                item["dispatch_status"] = "failed"
     return ReclaimStaleRunsResponse(
         reclaimed_count=len(reclaimed),
         runs=[
@@ -568,6 +588,7 @@ def post_reclaim_stale_runs(
                 new_status=str(item["new_status"]),
                 attempt_count=int(item["attempt_count"]),
                 max_attempts=int(item["max_attempts"]),
+                dispatch_status=item["dispatch_status"],
             )
             for item in reclaimed
         ],

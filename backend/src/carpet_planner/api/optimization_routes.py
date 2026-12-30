@@ -26,6 +26,7 @@ from carpet_planner.auth.rbac import AuthorizationError, Principal
 from carpet_planner.db.models import OptimizationRun
 from carpet_planner.optimization.db_loader import IncompleteOptimizationDataError
 from carpet_planner.optimization.run_service import (
+    QueueDispatchError,
     cancel_optimization_run,
     enqueue_optimization_run_idempotent,
     get_optimization_run,
@@ -137,6 +138,11 @@ def post_optimization_run(
             objective_config=payload.objective_config,
             duration_source=payload.duration_source,
             idempotency_key=effective_idem,
+        )
+    except QueueDispatchError as exc:
+        return JSONResponse(
+            status_code=503, headers={"Retry-After": "5"},
+            content={"detail": str(exc), "run_id": str(exc.run_id)},
         )
     except AuthorizationError as exc:
         _raise_opt_authz_error(db, principal, exc, target_site_id=payload.site_id)

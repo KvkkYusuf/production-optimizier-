@@ -74,3 +74,24 @@ def test_backup_drill_identifier_validator_blocks_injection() -> None:
     for unsafe in ("", "db; DROP TABLE users;", "../evil", "db name", "db-prod", "a" * 64):
         with pytest.raises(ValueError):
             module.validate_pg_identifier(unsafe, "db")
+
+
+def test_backup_drill_never_drops_existing_target(monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = importlib.util.spec_from_file_location("backup_restore_drill_guard", DRILL_SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["backup_restore_drill_guard"] = module
+    spec.loader.exec_module(module)
+    commands: list[list[str]] = []
+
+    def run(_self: object, _binary: str, args: list[str], **_kwargs: object) -> bytes:
+        commands.append(args)
+        return b"1\n"
+
+    monkeypatch.setattr(module.PgTarget, "run", run)
+    with pytest.raises(ValueError, match="already exists"):
+        module.run_backup_restore_drill(
+            target=module.PgTarget(user="ci_app"), source_db="src", restore_db="existing",
+        )
+    assert len(commands) == 1
+    assert "SELECT" in commands[0][-1]

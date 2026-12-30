@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import time
+from threading import Lock
 from typing import Literal, cast
 
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -17,6 +18,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from starlette.middleware.base import RequestResponseEndpoint
 
 from carpet_planner import __version__
+from carpet_planner.api.auth_deps import get_or_create_session_factory
 from carpet_planner.api.auth_routes import router as auth_router
 from carpet_planner.api.demo_service import (
     get_demo_dataset_summary,
@@ -42,8 +44,13 @@ from carpet_planner.api.schemas import (
     DemoRescheduleResponse,
 )
 from carpet_planner.auth.rate_limiter import LoginRateLimiter, ScopedRateLimiter
+from carpet_planner.auth.redis_rate_limiter import (
+    RateLimitBackendUnavailable,
+    RedisLoginRateLimiter,
+    RedisRateLimitBackend,
+    RedisScopedRateLimiter,
+)
 from carpet_planner.auth.service import AuthSettings
-from carpet_planner.db.base import create_db_engine, create_session_factory
 from carpet_planner.observability.metrics import (
     RuntimeMetricsCollector,
     format_structured_request_log,
@@ -70,6 +77,7 @@ class ReadinessResponse(BaseModel):
     status: Literal["ready", "demo_only", "degraded"]
     mode: Literal["pilot", "demo"]
     database: Literal["ok", "not_configured", "error"]
+    redis: Literal["ok", "not_checked", "error"] = "not_checked"
     version: str
 
 
@@ -86,14 +94,17 @@ def create_app(
     """Create and configure the FastAPI application instance."""
     resolved_settings = auth_settings if auth_settings is not None else AuthSettings.from_env()
     demo_enabled = os.environ.get("APP_ENV", "development").strip().lower() != "production"
-    resolved_limiter = rate_limiter if rate_limiter is not None else LoginRateLimiter()
-    resolved_import_limiter = (
-        import_rate_limiter if import_rate_limiter is not None else ScopedRateLimiter()
+    shared_limiter = None if demo_enabled else RedisRateLimitBackend(resolved_settings.csrf_secret)
+    resolved_limiter = rate_limiter if rate_limiter is not None else (
+        RedisLoginRateLimiter(shared_limiter) if shared_limiter else LoginRateLimiter()
     )
-    resolved_opt_limiter = (
-        optimization_rate_limiter
-        if optimization_rate_limiter is not None
-        else ScopedRateLimiter(max_requests=20, window_seconds=300)
+    resolved_import_limiter = import_rate_limiter if import_rate_limiter is not None else (
+        RedisScopedRateLimiter(shared_limiter, "import", max_requests=30)
+        if shared_limiter else ScopedRateLimiter()
+    )
+    resolved_opt_limiter = optimization_rate_limiter if optimization_rate_limiter is not None else (
+        RedisScopedRateLimiter(shared_limiter, "optimization", max_requests=20)
+        if shared_limiter else ScopedRateLimiter(max_requests=20, window_seconds=300)
     )
     resolved_metrics = (
         metrics_collector if metrics_collector is not None else RuntimeMetricsCollector()
@@ -101,6 +112,7 @@ def create_app(
 
     application = FastAPI(title="Carpet Production Optimizer", version=__version__)
     application.state.session_factory = session_factory
+    application.state.session_factory_lock = Lock()
     application.state.auth_settings = resolved_settings
     application.state.rate_limiter = resolved_limiter
     application.state.import_rate_limiter = resolved_import_limiter
@@ -108,12 +120,20 @@ def create_app(
     application.state.optimization_rate_limiter = resolved_opt_limiter
     application.state.metrics = resolved_metrics
 
+    @application.exception_handler(RateLimitBackendUnavailable)
+    async def rate_limit_unavailable(_request: Request, _exc: RateLimitBackendUnavailable) -> JSONResponse:
+        return JSONResponse(
+            status_code=503, content={"detail": "Rate limit service unavailable"},
+            headers={"Retry-After": "5", "Cache-Control": "no-store"},
+        )
+
     application.add_middleware(
         CORSMiddleware,
         allow_origins=list(resolved_settings.allowed_origins),
         allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
-        allow_headers=["Content-Type", "X-CSRF-Token", "X-Request-ID"],
+        allow_headers=["Content-Type", "X-CSRF-Token", "X-Request-ID", "Idempotency-Key"],
+        expose_headers=["X-Next-Offset", "X-Idempotent-Replay", "Retry-After"],
     )
 
     @application.middleware("http")
@@ -222,7 +242,7 @@ def create_app(
         )
 
     @application.get("/health/ready", response_model=ReadinessResponse)
-    def health_ready() -> ReadinessResponse | JSONResponse:
+    def health_ready(request: Request) -> ReadinessResponse | JSONResponse:
         factory = cast(sessionmaker[Session] | None, application.state.session_factory)
         has_env_db = bool(os.environ.get("DATABASE_URL", "").strip())
         if factory is None and not has_env_db:
@@ -239,8 +259,7 @@ def create_app(
 
         try:
             if factory is None:
-                factory = create_session_factory(create_db_engine())
-                application.state.session_factory = factory
+                factory = get_or_create_session_factory(request)
             with factory() as db:
                 db.execute(text("SELECT 1"))
         except (SQLAlchemyError, RuntimeError, ValueError, OSError):
@@ -252,11 +271,16 @@ def create_app(
             )
             return JSONResponse(status_code=503, content=degraded.model_dump())
 
+        if shared_limiter is not None:
+            try:
+                shared_limiter.ping()
+            except RateLimitBackendUnavailable:
+                return JSONResponse(status_code=503, content=ReadinessResponse(
+                    status="degraded", mode="pilot", database="ok", redis="error", version=__version__,
+                ).model_dump())
         return ReadinessResponse(
-            status="ready",
-            mode="pilot",
-            database="ok",
-            version=__version__,
+            status="ready", mode="pilot", database="ok",
+            redis="ok" if shared_limiter is not None else "not_checked", version=__version__,
         )
 
     def demo_dataset() -> DemoDatasetSummaryResponse:

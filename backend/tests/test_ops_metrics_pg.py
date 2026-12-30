@@ -32,6 +32,7 @@ from carpet_planner.db.models import (
     User,
     UserSite,
 )
+from carpet_planner.worker.queue import RecordingOptimizationQueue
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BACKEND_DIR = REPO_ROOT / "backend"
@@ -198,7 +199,7 @@ def world(pg_factory: sessionmaker[Session]) -> OpsWorld:
 
 def _make_client(pg_factory: sessionmaker[Session]) -> TestClient:
     settings = AuthSettings(cookie_secure=False, csrf_secret=CSRF_TEST_SECRET)
-    return TestClient(create_app(session_factory=pg_factory, auth_settings=settings))
+    return TestClient(create_app(session_factory=pg_factory, auth_settings=settings, optimization_queue=RecordingOptimizationQueue()))
 
 
 def test_readiness_and_company_scoped_ops_metrics_rbac(
@@ -212,6 +213,7 @@ def test_readiness_and_company_scoped_ops_metrics_rbac(
         "status": "ready",
         "mode": "pilot",
         "database": "ok",
+        "redis": "not_checked",
         "version": "0.1.0",
     }
 
@@ -388,6 +390,7 @@ def test_ops_alerts_reclaim_pilot_feedback_and_kpi_evaluation_pg(
                 "max_attempts": 3,
                 "last_attempt_at": (now_utc - timedelta(minutes=30)).isoformat(),
             },
+            created_at=now_utc - timedelta(minutes=31),
             status="running",
         )
         stale_b = OptimizationRun(
@@ -400,6 +403,7 @@ def test_ops_alerts_reclaim_pilot_feedback_and_kpi_evaluation_pg(
                 "max_attempts": 3,
                 "last_attempt_at": (now_utc - timedelta(minutes=30)).isoformat(),
             },
+            created_at=now_utc - timedelta(minutes=31),
             status="running",
         )
         session.add_all([stale_a, stale_b])
@@ -447,6 +451,7 @@ def test_ops_alerts_reclaim_pilot_feedback_and_kpi_evaluation_pg(
     assert reclaim_resp.json()["reclaimed_count"] == 1
     assert reclaim_resp.json()["runs"][0]["run_id"] == str(stale_a_id)
     assert reclaim_resp.json()["runs"][0]["new_status"] == "queued"
+    assert reclaim_resp.json()["runs"][0]["dispatch_status"] == "sent"
 
     with pg_factory() as session:
         refreshed_b = session.get(OptimizationRun, stale_b_id)

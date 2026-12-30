@@ -137,3 +137,8 @@ jobs:
 
       - name: Build frontend proxy container image
         run: docker build -f frontend/Dockerfile -t carpet-planner-frontend:ci .
+
+      - name: Verify isolated production-like stack (TLS, least privilege, restart, backup)
+        env:
+          RELEASE_STACK_TEST: "1"
+        run: bash scripts/verify_release_stack.sh

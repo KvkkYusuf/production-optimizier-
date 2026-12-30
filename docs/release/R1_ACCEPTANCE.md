@@ -10,7 +10,7 @@
 
 ## Yerel RC1 doğrulama kanıtı
 
-Taban: `b7e37382d9a2ce4fc4bbcdee1302e4ced92a7e1f` (main). Uzak CI henüz çalıştırılmadı; tüm aşağıdaki kanıtlar yerel ve sentetiktir.
+Taban: `b7e37382d9a2ce4fc4bbcdee1302e4ced92a7e1f` (main). Aşağıdaki ölçümler yerel ve sentetiktir. RC1 uzak geliştirme dalında `62ea789625f0a2bd2c313b703e53a6991be6cbe8` commitinde ve [CI 52700928666](https://github.com/KvkkYusuf/production-optimizier-/actions/runs/52700928666) backend/frontend/imaj build işlerinin tamamı geçti.
 
 | Kontrol | Sonuç |
 | --- | --- |

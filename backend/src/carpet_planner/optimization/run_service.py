@@ -11,6 +11,8 @@ from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as pkg_version
 from typing import TYPE_CHECKING, Any, Literal
 
+from dramatiq.errors import BrokerError
+from redis.exceptions import RedisError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -100,6 +102,37 @@ def _load_scoped_run(
     return run
 
 
+class QueueDispatchError(RuntimeError):
+    """Committed run exists but delivery was not acknowledged by the broker."""
+
+    def __init__(self, run_id: uuid.UUID) -> None:
+        super().__init__("Optimization delivery unavailable; retry with the same idempotency key.")
+        self.run_id = run_id
+
+
+def _dispatch_committed_run(db: Session, queue: OptimizationJobQueue, run: OptimizationRun) -> None:
+    try:
+        queue.enqueue_run(run.id)
+    except (BrokerError, RedisError, OSError, RuntimeError) as exc:
+        current = db.scalar(
+            select(OptimizationRun).where(OptimizationRun.id == run.id).with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if current is not None and current.status == "queued":
+            current.parameters = {**current.parameters, "dispatch_failed": True}
+            db.commit()
+        raise QueueDispatchError(run.id) from exc
+    # Refresh under lock after delivery; never overwrite a worker's newer claim.
+    if run.parameters.get("dispatch_failed"):
+        current = db.scalar(
+            select(OptimizationRun).where(OptimizationRun.id == run.id).with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if current is not None and current.status == "queued":
+            current.parameters = {**current.parameters, "dispatch_failed": False}
+        db.commit()
+
+
 def enqueue_optimization_run_idempotent(
     db: Session,
     principal: Principal,
@@ -178,7 +211,10 @@ def enqueue_optimization_run_idempotent(
             existing_fp = existing.parameters.get("request_fingerprint")
             if existing_fp != fingerprint:
                 raise ConflictError()
+            retry_dispatch = existing.status == "queued" and existing.parameters.get("dispatch_failed") is True
             db.commit()
+            if retry_dispatch:
+                _dispatch_committed_run(db, queue, existing)
             return existing, True
 
     ctx = load_site_planning_context(
@@ -242,7 +278,7 @@ def enqueue_optimization_run_idempotent(
     db.commit()
 
     # Enqueue ONLY after transaction commit so the worker always sees the committed row.
-    queue.enqueue_run(run.id)
+    _dispatch_committed_run(db, queue, run)
     return run, False
 
 
@@ -363,6 +399,8 @@ def list_plan_assignments(
     principal: Principal,
     *,
     plan_id: uuid.UUID,
+    limit: int = 100,
+    offset: int = 0,
 ) -> list[PlanAssignment]:
     """List scheduled assignments for a plan inside the caller's company and site scope."""
     authorize(principal, Permission.PLANS_READ, company_id=principal.company_id)
@@ -385,6 +423,7 @@ def list_plan_assignments(
         db.scalars(
             select(PlanAssignment)
             .where(PlanAssignment.plan_id == plan.id)
-            .order_by(PlanAssignment.starts_at, PlanAssignment.ends_at)
+            .order_by(PlanAssignment.starts_at, PlanAssignment.ends_at, PlanAssignment.id)
+            .offset(offset).limit(limit)
         )
     )
