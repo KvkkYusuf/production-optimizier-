@@ -2,20 +2,17 @@
 
 from __future__ import annotations
 
-import logging
 import os
-import time
 from threading import Lock
 from typing import Literal, cast
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
-from starlette.middleware.base import RequestResponseEndpoint
 
 from carpet_planner import __version__
 from carpet_planner.api.auth_deps import get_or_create_session_factory
@@ -51,14 +48,9 @@ from carpet_planner.auth.redis_rate_limiter import (
     RedisScopedRateLimiter,
 )
 from carpet_planner.auth.service import AuthSettings
-from carpet_planner.observability.metrics import (
-    RuntimeMetricsCollector,
-    format_structured_request_log,
-    sanitize_request_id,
-)
+from carpet_planner.observability.http_middleware import SecurityObservabilityMiddleware
+from carpet_planner.observability.metrics import RuntimeMetricsCollector
 from carpet_planner.worker.queue import OptimizationJobQueue
-
-_HTTP_LOGGER = logging.getLogger("carpet_planner.http")
 
 
 class HealthResponse(BaseModel):
@@ -136,75 +128,11 @@ def create_app(
         expose_headers=["X-Next-Offset", "X-Idempotent-Replay", "Retry-After", "Server-Timing"],
     )
 
-    @application.middleware("http")
-    async def attach_security_and_observability(
-        request: Request,
-        call_next: RequestResponseEndpoint,
-    ) -> Response:
-        request_id = sanitize_request_id(request.headers.get("X-Request-ID"))
-        request.state.request_id = request_id
-        started = time.perf_counter()
-        status_code = 500
-        try:
-            response = await call_next(request)
-            status_code = response.status_code
-        except Exception:
-            duration_ms = (time.perf_counter() - started) * 1000.0
-            route = request.scope.get("route")
-            route_template = (
-                getattr(route, "path", "__unmatched__") if route is not None else "__unmatched__"
-            )
-            resolved_metrics.record(
-                request.method,
-                str(route_template),
-                500,
-                duration_ms,
-                request_id=request_id,
-            )
-            _HTTP_LOGGER.error(
-                format_structured_request_log(
-                    request_id=request_id,
-                    method=request.method,
-                    path=request.url.path,
-                    status_code=500,
-                    duration_ms=duration_ms,
-                )
-            )
-            raise
-
-        duration_ms = (time.perf_counter() - started) * 1000.0
-        route = request.scope.get("route")
-        route_template = (
-            getattr(route, "path", "__unmatched__") if route is not None else "__unmatched__"
-        )
-        resolved_metrics.record(
-            request.method,
-            str(route_template),
-            status_code,
-            duration_ms,
-            request_id=request_id,
-        )
-        _HTTP_LOGGER.info(
-            format_structured_request_log(
-                request_id=request_id,
-                method=request.method,
-                path=request.url.path,
-                status_code=status_code,
-                duration_ms=duration_ms,
-            )
-        )
-
-        response.headers["X-Request-ID"] = request_id
-        response.headers["Server-Timing"] = f"app;dur={duration_ms:.3f}"
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-        response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
-        if resolved_settings.cookie_secure:
-            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-        if request.url.path.startswith("/api/") or request.url.path.startswith("/health"):
-            response.headers["Cache-Control"] = "no-store"
-        return response
+    application.add_middleware(
+        SecurityObservabilityMiddleware,
+        metrics=resolved_metrics,
+        cookie_secure=resolved_settings.cookie_secure,
+    )
 
     application.include_router(auth_router)
     application.include_router(import_router)

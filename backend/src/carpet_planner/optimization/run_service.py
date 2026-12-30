@@ -202,6 +202,7 @@ def enqueue_optimization_run_idempotent(
             select(OptimizationRun)
             .where(
                 OptimizationRun.site_id == site_id,
+                OptimizationRun.requested_by == principal.user_id,
                 OptimizationRun.parameters["idempotency_key"].as_string() == clean_idem_key,
             )
             .order_by(OptimizationRun.created_at.desc())

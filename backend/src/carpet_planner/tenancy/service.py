@@ -7,7 +7,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import RowMapping, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -216,8 +216,8 @@ def list_orders(
     limit: int = 100,
     offset: int = 0,
     schedulable: bool = False,
-) -> list[OrderRow]:
-    """List orders scoped to the principal's company and authorized sites."""
+) -> list[RowMapping]:
+    """Return explicit read-only order projections scoped to company and authorized sites."""
     authorize(
         principal,
         Permission.ORDERS_READ,
@@ -227,15 +227,26 @@ def list_orders(
     if not principal.allowed_site_ids:
         return []
 
-    stmt = select(OrderRow).where(OrderRow.company_id == principal.company_id)
+    stmt = select(OrderRow.id, OrderRow.requested_due_at, OrderRow.order_no).where(
+        OrderRow.company_id == principal.company_id
+    )
     if site_id is not None:
         stmt = stmt.where(OrderRow.site_id == site_id)
     else:
         stmt = stmt.where(OrderRow.site_id.in_(principal.allowed_site_ids))
     if schedulable:
         stmt = stmt.where(OrderRow.status.in_(("open", "in_progress")))
-    return list(db.scalars(stmt.order_by(OrderRow.requested_due_at, OrderRow.order_no, OrderRow.id)
-                           .offset(offset).limit(limit)))
+    # Page the narrow composite index first, then hydrate only the selected rows.
+    # Keeps offset semantics (including ties) while avoiding skipped-row heap reads.
+    page = stmt.order_by(OrderRow.requested_due_at, OrderRow.order_no, OrderRow.id).offset(offset).limit(limit).subquery()
+    return list(db.execute(
+        select(
+            OrderRow.id, OrderRow.company_id, OrderRow.site_id, OrderRow.order_no,
+            OrderRow.customer_name, OrderRow.order_date, OrderRow.requested_due_at,
+            OrderRow.priority, OrderRow.status, OrderRow.row_version,
+        ).join(page, page.c.id == OrderRow.id)
+        .order_by(page.c.requested_due_at, page.c.order_no, page.c.id)
+    ).mappings())
 
 
 def get_order(

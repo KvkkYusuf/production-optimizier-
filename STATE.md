@@ -13,5 +13,7 @@
 - R1: CP-SAT kaynak/kalite koruması, EDD doğrulanmış fallback, immutable snapshot ve human approval; demo üretimde kapalı.
 - Önceki fazlar: Faz 2–10 yazılımsal kapanışları CRUD, planlama, gerçekleşen üretim, ML ve salt okunur entegrasyonlar.
 - Chromium gerçek synthetic pilot: login→Redis worker draft→Gantt/tablo→manager approve/activate; 0 sayfa exception, LCP 792 ms/CLS 0; tek gözlem, max event 240 ms.
-- Kalan: image vulnerability scan, 100k SLO, browser INP/field p75/stres, birleşik çok süreçli metrikler, saha güvenliği, pilot UAT ve gerçek veri onayı.
+- R3.1: dar indeks sayfası/projection, tek worker auth+order, erken DB iadesi, ASGI middleware; Redis hesap kotası, actor idempotency, ham URL log temizliği, proxy forwarded-IP hardening, Nginx 1.30.9 ve dört imaj için Trivy CI kapısı.
+- R3.1 odaklı 35/35, Ruff/Mypy başarılı. 100k ilk tekrar API read/write p95 917,39/932,65 ms, 0/600 hata (aynı ortam taban 1389,45/1165,54); hedef henüz açık, nihai tekrar/CI sürüyor.
+- Kalan: 100k SLO, yeni image scan doğrulaması, browser INP/field p75/stres, birleşik çok süreçli metrikler, saha güvenliği, pilot UAT ve gerçek veri onayı.
 - Gerçek fabrika verisi yok; PLC/OT yazma yok. main birleştirme ve deployment yapılmadı; yalnız geliştirme dalı.

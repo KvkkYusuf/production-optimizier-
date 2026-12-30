@@ -142,3 +142,55 @@ jobs:
         env:
           RELEASE_STACK_TEST: "1"
         run: bash scripts/verify_release_stack.sh
+
+  image-security:
+    name: Image security (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: backend
+            image: carpet-planner-backend:scan
+            dockerfile: backend/Dockerfile
+          - name: proxy
+            image: carpet-planner-frontend:scan
+            dockerfile: frontend/Dockerfile
+          - name: postgres
+            image: postgres:17-alpine
+            dockerfile: ""
+          - name: redis
+            image: redis:7-alpine
+            dockerfile: ""
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the application image
+        if: matrix.dockerfile != ''
+        run: docker build --pull -f "${{ matrix.dockerfile }}" -t "${{ matrix.image }}" .
+      - name: Pull the production data-service image
+        if: matrix.dockerfile == ''
+        run: docker pull "${{ matrix.image }}"
+      - name: Record exact scanned image identity
+        run: docker image inspect --format '{{.Id}} {{json .RepoDigests}}' "${{ matrix.image }}"
+      - name: Scan OS and library vulnerabilities
+        # v0.36.0, peeled release commit, not a mutable tag.
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: ${{ matrix.image }}
+          scan-type: image
+          scanners: vuln
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+          ignore-unfixed: false
+          format: json
+          output: trivy-report.json
+          exit-code: "0"
+      - name: Enforce vulnerability release gate
+        run: python scripts/check_image_scan.py trivy-report.json
+      - name: Preserve scan evidence (including unfixed findings)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-security-${{ matrix.name }}
+          path: trivy-report.json
+          if-no-files-found: error

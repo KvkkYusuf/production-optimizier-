@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+from contextlib import contextmanager
 from threading import Lock
 from typing import Annotated, cast
 
@@ -61,8 +62,9 @@ def get_or_create_session_factory(request: Request) -> sessionmaker[Session]:
     return factory
 
 
-def get_db(request: Request) -> Generator[Session, None, None]:
-    """Yield one session per request, using a single lazily initialized connection pool."""
+@contextmanager
+def request_db(request: Request) -> Generator[Session, None, None]:
+    """Own a bounded session in the calling thread; close before response delivery."""
     try:
         factory = get_or_create_session_factory(request)
     except (RuntimeError, ValueError) as exc:
@@ -71,7 +73,13 @@ def get_db(request: Request) -> Generator[Session, None, None]:
         yield session
 
 
-DbSession = Annotated[Session, Depends(get_db)]
+def get_db(request: Request) -> Generator[Session, None, None]:
+    """Yield one session per dependency-managed request."""
+    with request_db(request) as session:
+        yield session
+
+
+DbSession = Annotated[Session, Depends(get_db, scope="function")]
 
 
 def get_current_principal(

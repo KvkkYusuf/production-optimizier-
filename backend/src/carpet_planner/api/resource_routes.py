@@ -5,13 +5,17 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, NoReturn
 
-from fastapi import APIRouter, HTTPException, Query, Response, status
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
+from pydantic import TypeAdapter
 from sqlalchemy.orm import Session
 
 from carpet_planner.api.auth_deps import (
     CsrfProtectedPrincipal,
     CurrentPrincipal,
     DbSession,
+    get_current_principal,
+    request_db,
+    require_csrf,
 )
 from carpet_planner.api.auth_schemas import (
     AuditLogResponse,
@@ -41,6 +45,7 @@ from carpet_planner.tenancy.service import (
 )
 
 router = APIRouter(prefix="/api/v1", tags=["tenancy"])
+_ORDER_PAGE_ADAPTER = TypeAdapter(list[OrderResponse])
 
 
 def _raise_authz_error(
@@ -224,54 +229,53 @@ def patch_machine(
 
 @router.get("/orders", response_model=list[OrderResponse])
 def get_orders(
-    response: Response,
-    principal: CurrentPrincipal,
-    db: DbSession,
+    request: Request,
     site_id: uuid.UUID | None = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
     offset: Annotated[int, Query(ge=0, le=10_000_000)] = 0,
     schedulable: bool = False,
-) -> list[OrderResponse]:
-    """List orders scoped to the caller's company and authorized sites."""
-    try:
-        orders = list_orders(db, principal, site_id=site_id, limit=limit + 1, offset=offset, schedulable=schedulable)
-    except AuthorizationError as exc:
-        _raise_authz_error(db, principal, exc, entity_type="order", target_site_id=site_id)
-    if len(orders) > limit:
-        response.headers["X-Next-Offset"] = str(offset + limit)
-    orders = orders[:limit]
-    return [_to_order_response(o) for o in orders]
+) -> Response:
+    """Authenticate, query and materialize an authorized page in a single worker."""
+    with request_db(request) as db:
+        principal = get_current_principal(request, db)
+        try:
+            orders = list_orders(
+                db, principal, site_id=site_id, limit=limit + 1, offset=offset, schedulable=schedulable,
+            )
+        except AuthorizationError as exc:
+            _raise_authz_error(db, principal, exc, entity_type="order", target_site_id=site_id)
+        headers = {"X-Next-Offset": str(offset + limit)} if len(orders) > limit else {}
+        page = _ORDER_PAGE_ADAPTER.validate_python(orders[:limit])
+    # Explicit validated DTOs; serialize once, off the event loop and outside the DB checkout.
+    return Response(_ORDER_PAGE_ADAPTER.dump_json(page), media_type="application/json", headers=headers)
 
 
 @router.post("/orders", response_model=OrderResponse, status_code=status.HTTP_201_CREATED)
 def post_order(
     payload: OrderCreateRequest,
-    principal: CsrfProtectedPrincipal,
-    db: DbSession,
+    request: Request,
 ) -> OrderResponse:
-    """Create a production order inside an authorized site."""
-    try:
-        order = create_order(
-            db,
-            principal,
-            site_id=payload.site_id,
-            order_no=payload.order_no,
-            customer_name=payload.customer_name,
-            order_date=payload.order_date,
-            requested_due_at=payload.requested_due_at,
-            priority=payload.priority,
-        )
-    except AuthorizationError as exc:
-        _raise_authz_error(
-            db,
-            principal,
-            exc,
-            entity_type="order",
-            target_site_id=payload.site_id,
-        )
-    except ConflictError as exc:
-        raise HTTPException(status_code=409, detail="Resource conflict") from exc
-    return _to_order_response(order)
+    """Authenticate and create an audited order in a single worker/transaction."""
+    with request_db(request) as db:
+        principal = require_csrf(request, get_current_principal(request, db))
+        try:
+            order = create_order(
+                db,
+                principal,
+                site_id=payload.site_id,
+                order_no=payload.order_no,
+                customer_name=payload.customer_name,
+                order_date=payload.order_date,
+                requested_due_at=payload.requested_due_at,
+                priority=payload.priority,
+            )
+        except AuthorizationError as exc:
+            _raise_authz_error(
+                db, principal, exc, entity_type="order", target_site_id=payload.site_id,
+            )
+        except ConflictError as exc:
+            raise HTTPException(status_code=409, detail="Resource conflict") from exc
+        return _to_order_response(order)
 
 
 @router.get("/orders/{order_id}", response_model=OrderResponse)

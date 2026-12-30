@@ -532,6 +532,10 @@ def test_cross_tenant_and_cross_site_isolation_for_machines_and_orders(
             ).status_code
             == 403
         )
+        assert client.post("/api/v1/orders", json=order_payload).status_code == 403
+        assert client.post("/api/v1/orders", json=order_payload, headers={
+            "X-CSRF-Token": csrf, "Origin": "https://evil.example",
+        }).status_code == 403
         created_o = client.post(
             "/api/v1/orders",
             json=order_payload,
@@ -547,6 +551,9 @@ def test_cross_tenant_and_cross_site_isolation_for_machines_and_orders(
         assert client.get(f"/api/v1/orders?site_id={seed_world.site_b1_id}&limit=1").status_code == 403
         assert client.get("/api/v1/orders?limit=201").status_code == 422
         assert client.get("/api/v1/orders?offset=-1").status_code == 422
+
+        assert client.get(f"/api/v1/orders?site_id={seed_world.site_a1_id}&offset=100").json() == []
+        assert client.post("/api/v1/orders", json=order_payload, headers={"X-CSRF-Token": csrf}).status_code == 409
 
         patch_o = client.patch(
             f"/api/v1/orders/{seed_world.order_a1_id}",

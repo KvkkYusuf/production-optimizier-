@@ -6,6 +6,7 @@ Requires a newly migrated EMPTY loopback DB named carpet_benchmark*, explicit
 from __future__ import annotations
 
 import argparse
+import asyncio
 import contextlib
 import json
 import os
@@ -98,8 +99,87 @@ def _seed(db: Session, rows: int, sites_count: int, users: int) -> tuple[list[uu
     return site_ids, accounts, pw, open_order
 
 
+async def _async_requests(
+    base: str, accounts: list[tuple[str, uuid.UUID]], password: str,
+    rows: int, sites_count: int, open_order: uuid.UUID,
+) -> tuple[list, float, int, float]:
+    """Independent cookie jars and one outstanding request per user, without client threads."""
+    clients: list[tuple[httpx.AsyncClient, dict[str, str], uuid.UUID]] = []
+
+    async def request_series(
+        client: httpx.AsyncClient, headers: dict[str, str], site: uuid.UUID,
+    ) -> tuple[list[float], list[float], int, int, list[float], list[float]]:
+        reads: list[float] = []
+        writes: list[float] = []
+        server_reads: list[float] = []
+        server_writes: list[float] = []
+        read_errors = write_errors = 0
+        for j in range(10):
+            offset = [0, rows // sites_count // 2, rows // sites_count - 100][j % 3]
+            start = time.perf_counter()
+            try:
+                response = await client.get("/api/v1/orders", params={
+                    "site_id": str(site), "limit": 100, "offset": offset,
+                })
+                server_reads.append(float(response.headers["Server-Timing"].removeprefix("app;dur=")))
+                items = response.json() if response.status_code == 200 else []
+                if response.status_code != 200 or len(items) != 100 or any(
+                    item["site_id"] != str(site) for item in items
+                ):
+                    read_errors += 1
+            except (httpx.HTTPError, ValueError, KeyError):
+                read_errors += 1
+            reads.append((time.perf_counter() - start) * 1000)
+            if j in (2, 7):
+                start = time.perf_counter()
+                try:
+                    response = await client.post("/api/v1/orders", headers=headers, json={
+                        "site_id": str(site), "order_no": f"WRITE-{uuid.uuid4().hex}",
+                        "customer_name": "Synthetic load test", "order_date": "2026-12-30",
+                        "requested_due_at": "2027-01-02T08:00:00Z", "priority": 3,
+                    })
+                    server_writes.append(float(response.headers["Server-Timing"].removeprefix("app;dur=")))
+                    if response.status_code != 201:
+                        write_errors += 1
+                except (httpx.HTTPError, ValueError, KeyError):
+                    write_errors += 1
+                writes.append((time.perf_counter() - start) * 1000)
+        return reads, writes, read_errors, write_errors, server_reads, server_writes
+
+    try:
+        for email, site in accounts:
+            client = httpx.AsyncClient(base_url=base, trust_env=False, timeout=20)
+            try:
+                response = await client.post("/api/v1/auth/login", json={"email": email, "password": password})
+                assert response.status_code == 200, f"Benchmark login status {response.status_code}"
+                clients.append((client, {"X-CSRF-Token": response.json()["csrf_token"]}, site))
+            except BaseException:
+                await client.aclose()
+                raise
+        started = time.perf_counter()
+        results = await asyncio.gather(*(request_series(*client) for client in clients))
+        elapsed = time.perf_counter() - started
+        client, headers, site = clients[0]
+        started = time.perf_counter()
+        submit = await client.post("/api/v1/optimization-runs", headers={
+            **headers, "Idempotency-Key": uuid.uuid4().hex,
+        }, json={
+            "site_id": str(site), "plan_name": "Synthetic submission probe",
+            "horizon_start": "2026-12-14T05:00:00Z", "horizon_end": "2027-01-10T05:00:00Z",
+            "order_ids": [str(open_order)], "max_time_seconds": 3.0,
+        })
+        submit_ms = (time.perf_counter() - started) * 1000
+        if submit.status_code == 202:
+            run_id = submit.json()["id"]
+            assert (await client.post(f"/api/v1/optimization-runs/{run_id}/cancel", headers=headers)).status_code == 200
+        return results, elapsed, submit.status_code, submit_ms
+    finally:
+        for client, _, _ in clients:
+            await client.aclose()
+
+
 def _run_profile(
-    db: Session, base: str, rows: int, sites_count: int, concurrency: int,
+    db: Session, base: str, rows: int, sites_count: int, concurrency: int, client_mode: str = "threads",
 ) -> dict[str, Any]:
     sites, accounts, password, open_order = _seed(db, rows, sites_count, concurrency)
     clients: list[tuple[httpx.Client, dict[str, str], uuid.UUID]] = []
@@ -145,34 +225,40 @@ def _run_profile(
         return reads, writes, read_errors, write_errors, server_reads, server_writes
 
     try:
-        for email, site in accounts:
-            client = httpx.Client(base_url=base, trust_env=False, timeout=20)
-            try:
-                response = client.post("/api/v1/auth/login", json={"email":email,"password":password})
-                assert response.status_code == 200, f"Benchmark login status {response.status_code}"
-                clients.append((client, {"X-CSRF-Token":response.json()["csrf_token"]}, site))
-            except BaseException:
-                client.close()
-                raise
-        start = time.perf_counter()
-        with ThreadPoolExecutor(max_workers=concurrency) as pool:
-            results = list(pool.map(requests, range(concurrency)))
-        elapsed = time.perf_counter() - start
+        if client_mode == "async":
+            results, elapsed, submit_status, submit_ms = asyncio.run(
+                _async_requests(base, accounts, password, rows, sites_count, open_order)
+            )
+        else:
+            for email, site in accounts:
+                client = httpx.Client(base_url=base, trust_env=False, timeout=20)
+                try:
+                    response = client.post("/api/v1/auth/login", json={"email":email,"password":password})
+                    assert response.status_code == 200, f"Benchmark login status {response.status_code}"
+                    clients.append((client, {"X-CSRF-Token":response.json()["csrf_token"]}, site))
+                except BaseException:
+                    client.close()
+                    raise
+            start = time.perf_counter()
+            with ThreadPoolExecutor(max_workers=concurrency) as pool:
+                results = list(pool.map(requests, range(concurrency)))
+            elapsed = time.perf_counter() - start
+            client, headers, site = clients[0]
+            started = time.perf_counter()
+            submit = client.post("/api/v1/optimization-runs", headers={**headers,"Idempotency-Key":uuid.uuid4().hex},json={
+                "site_id":str(site), "plan_name":"Synthetic submission probe",
+                "horizon_start":"2026-12-14T05:00:00Z","horizon_end":"2027-01-10T05:00:00Z",
+                "order_ids":[str(open_order)], "max_time_seconds":3.0,
+            })
+            submit_ms = (time.perf_counter() - started) * 1000
+            submit_status = submit.status_code
+            if submit_status == 202:
+                run_id = submit.json()["id"]
+                assert client.post(f"/api/v1/optimization-runs/{run_id}/cancel",headers=headers).status_code == 200
         read = _summary([v for r in results for v in r[0]], sum(r[2] for r in results), elapsed)
         write = _summary([v for r in results for v in r[1]], sum(r[3] for r in results), elapsed)
         app_read = _summary([v for r in results for v in r[4]], read["errors"], elapsed)
         app_write = _summary([v for r in results for v in r[5]], write["errors"], elapsed)
-        client, headers, site = clients[0]
-        started = time.perf_counter()
-        submit = client.post("/api/v1/optimization-runs", headers={**headers,"Idempotency-Key":uuid.uuid4().hex},json={
-            "site_id":str(site), "plan_name":"Synthetic submission probe",
-            "horizon_start":"2026-12-14T05:00:00Z","horizon_end":"2027-01-10T05:00:00Z",
-            "order_ids":[str(open_order)], "max_time_seconds":3.0,
-        })
-        submit_ms = (time.perf_counter() - started) * 1000
-        if submit.status_code == 202:
-            run_id = submit.json()["id"]
-            assert client.post(f"/api/v1/optimization-runs/{run_id}/cancel",headers=headers).status_code == 200
         plan = db.execute(text("""
             EXPLAIN (ANALYZE, FORMAT JSON)
             SELECT id, order_no, requested_due_at FROM orders
@@ -185,14 +271,14 @@ def _run_profile(
         query = plan[0]
         return {
             "source":"synthetic_only", "historical_order_rows": rows, "sites": sites_count,
-            "concurrent_users": concurrency, "read":read, "write":write,
+            "concurrent_users": concurrency, "client_mode": client_mode, "read":read, "write":write,
             "server_read":app_read, "server_write":app_write,
-            "solver_submit":{"status":submit.status_code,"ms":round(submit_ms,3)},
+            "solver_submit":{"status":submit_status,"ms":round(submit_ms,3)},
             "db_explain":{"execution_ms":query["Execution Time"],"planning_ms":query["Planning Time"],"plan":query["Plan"]["Node Type"]},
             "passed":read["errors"] == 0 and write["errors"] == 0 and app_read["p95_ms"] <= 500
-                and app_write["p95_ms"] <= 700 and submit.status_code == 202 and submit_ms <= 1000,
+                and app_write["p95_ms"] <= 700 and submit_status == 202 and submit_ms <= 1000,
             "end_to_end_passed":read["errors"] == 0 and write["errors"] == 0 and read["p95_ms"] <= 500
-                and write["p95_ms"] <= 700 and submit.status_code == 202 and submit_ms <= 1000,
+                and write["p95_ms"] <= 700 and submit_status == 202 and submit_ms <= 1000,
         }
     finally:
         for client, _, _ in clients:
@@ -203,6 +289,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--synthetic", action="store_true", required=True)
     parser.add_argument("--workers", type=int, choices=(1, 2, 4), default=1)
+    parser.add_argument("--client-mode", choices=("threads", "async"), default="threads")
     args = parser.parse_args()
     assert args.synthetic
     raw_url = os.environ.get("TEST_DATABASE_URL", "")
@@ -245,7 +332,7 @@ def main() -> int:
         profiles = []
         with factory() as db:
             for count, site_count, concurrency in [(10_000,1,10),(100_000,5,50)]:
-                profiles.append(_run_profile(db,base,count,site_count,concurrency))
+                profiles.append(_run_profile(db,base,count,site_count,concurrency,args.client_mode))
                 print(json.dumps(profiles[-1]),file=sys.stderr,flush=True)
         memory: dict[str, dict[str, str]] = {}
         children_file = Path(f"/proc/{proc.pid}/task/{proc.pid}/children")

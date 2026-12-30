@@ -24,7 +24,7 @@ class RateLimitBackendUnavailable(RuntimeError):
 
 def validate_production_redis_url(url: str) -> None:
     parsed = urlsplit(url)
-    options = parse_qs(parsed.query)
+    options = parse_qs(parsed.query, keep_blank_values=True)
     if (
         parsed.scheme != "rediss" or not parsed.password
         or options.get("ssl_cert_reqs", ["required"]) != ["required"]
@@ -102,8 +102,9 @@ class RedisLoginRateLimiter(LoginRateLimiter):
 
     def check(self, client_ip: str, normalized_email: str) -> None:
         self._backend.reserve(
-            "login", [f"identity:{client_ip}\x00{normalized_email}", f"ip:{client_ip}"],
-            [5, 20], 300,
+            "login",
+            [f"identity:{client_ip}\x00{normalized_email}", f"ip:{client_ip}", f"account:{normalized_email}"],
+            [5, 20, 20], 300,
         )
 
     def record_failure(self, client_ip: str, normalized_email: str) -> None:

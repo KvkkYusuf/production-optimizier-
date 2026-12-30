@@ -38,3 +38,15 @@ Hedef: okuma p95 500 ms, yazma p95 700 ms, submit 1000 ms. Pilot 73,18 okuma/s v
 Aynı kaynak kod, 8 API process, süreç başına pool 2/overflow 4, yaklaşık 1381 MB worker RSS toplamı. 10k/10 kullanıcı API read/write p95 **103,99/119,79 ms**, E2E 156,12/167,91 ms, submit 95,53 ms. 100k/50 kullanıcı API read/write p95 **843,82/1106,18 ms**, E2E 1144,26/1395,24 ms, submit 307,48 ms, 0/600 hata, EXPLAIN tek prob 8,97 ms. Büyüme profili yine kabul dışı. Üretim ayarını değiştirmedik; süreç sayısı artırımı tek başına çözüm değil.
 
 Nihai CI [52745118906](https://github.com/KvkkYusuf/production-optimizier-/actions/runs/52745118906) 3/3 iş başarılı, 180 backend ve 22 frontend test geçti; gerçek Compose backup/restore ve restart başarılı. CI işlevsel doğrulama büyüme SLO'sunu geçilmiş saymaz. R3 performans kapısı AÇIK.
+
+## R3.1 — performans ve güvenlik iyileştirmeleri (30.12.2026)
+
+- Sipariş sayfalarında önce dar, kararlı indeks sayfası, ardından yalnız sonuç sayfasında açık alan projeksiyonu; mevcut offset ve tenant/site/RBAC semantiği korunur. Token çözümlemesi password hash'i yüklemez.
+- Sipariş GET/POST aynı senkron worker içinde auth, iş ve oturum yönetimi; DTO doğrulaması sonrası tek JSON serileştirme; DB checkout yanıt gönderilmeden kapanır. ASGI-native header/metrics middleware; request loglarında ham URL ve parametre yok.
+- Üretim girişinde Redis atomik 5 kimlik+IP / 20 IP / 20 hesap rezervasyonu (300 s), başarı ile quota sıfırlanmaz; TLS seçeneklerinin boş/çakışan değerleri reddedilir. Optimizasyon idempotency anahtarı kullanıcı + site kapsamındadır.
+- Proxy, dışarıdan gelen X-Forwarded-For zincirini aktarmak yerine gerçek eş IP'yi kullanır. Nginx erişim logu query/path içermez, Uvicorn ham access log kapalı. Nginx 1.30.9 stable Alpine güncellemesi.
+- CI dört imajı (backend/worker, frontend proxy, PostgreSQL, Redis) Trivy ile tarar. CRITICAL ve düzeltilebilir HIGH bloke; düzeltmesi olmayan HIGH raporlanır ve yayın öncesi ayrı incelenir; rapor/scan hatası başarısızlıktır. Gerçek taramanın sonucu CI'da teyit edilmeden temiz denmez.
+
+Aynı laboratuvarda yeni ölçüm: eski kod thread istemcisi ile 100k p95 API read/write 1389,45/1165,54 ms, E2E 1804,30/1398,60 ms; ilk optimizasyon 917,39/932,65 ms, E2E 1218,22/1064,70 ms, 0/600 hata; 180,05 → 170,11 ms submit. Hedef 500/700/1000 ms aynen korunuyor; ilk optimizasyon büyüme kapısını geçmedi. Son projeksiyon ve aynı iş yükünde ayrı async istemci karşılaştırması sürüyor.
+
+Odaklı 35/35 test, Ruff ve Mypy başarılı. Tam test, tekrar yük ve yeni imaj taraması sonuçları bekleniyor. Main birleştirilmedi, yayınlama yapılmadı.

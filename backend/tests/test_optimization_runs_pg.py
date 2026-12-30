@@ -997,3 +997,32 @@ def test_technical_input_envelope_rejects_oversized_horizon_pg(
         assert response.status_code == 422
         assert response.json()["issues"][0]["code"] == "PLANNING_INPUT_LIMIT"
         assert not queue.enqueued_run_ids
+
+def test_optimization_idempotency_keys_are_actor_scoped(
+    pg_factory: sessionmaker[Session], world: OptWorld,
+) -> None:
+    # Existing second user receives planner permission for this isolated test only.
+    with pg_factory() as db:
+        second = db.scalar(select(User).where(User.email == "pm@a.example"))
+        assert second is not None
+        second.role = "planner"
+        db.commit()
+    payload = {
+        "site_id": str(world.site_a1_id), "plan_name": "Actor scoped",
+        "horizon_start": "2026-12-14T05:00:00Z", "horizon_end": "2026-12-16T05:00:00Z",
+        "order_ids": [str(world.ord_a1_id)],
+    }
+    queue = RecordingOptimizationQueue()
+    run_ids = []
+    for email in ("planner@a.example", "pm@a.example"):
+        with _client(pg_factory, queue=queue) as client:
+            csrf = _login(client, email)
+            headers = {"X-CSRF-Token": csrf, "Idempotency-Key": "same-local-key"}
+            first = client.post("/api/v1/optimization-runs", json=payload, headers=headers)
+            assert first.status_code == 202 and "X-Idempotent-Replay" not in first.headers
+            repeat = client.post("/api/v1/optimization-runs", json=payload, headers=headers)
+            assert repeat.status_code == 202 and repeat.headers["X-Idempotent-Replay"] == "true"
+            assert first.json()["id"] == repeat.json()["id"]
+            run_ids.append(first.json()["id"])
+    assert len(set(run_ids)) == 2
+    assert len(queue.enqueued_run_ids) == 2

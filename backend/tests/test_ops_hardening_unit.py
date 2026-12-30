@@ -326,3 +326,28 @@ def test_production_connection_security_fails_closed(monkeypatch: pytest.MonkeyP
         DramatiqOptimizationQueue(redis_url="redis://cache.invalid/0")
     with pytest.raises(RuntimeError, match="certificate verification"):
         DramatiqOptimizationQueue(redis_url="rediss://:synthetic@cache.invalid/0?ssl_cert_reqs=none")
+
+def test_request_logging_omits_unmatched_path_and_query(caplog: pytest.LogCaptureFixture) -> None:
+    app = create_app()
+    with TestClient(app) as client, caplog.at_level(logging.INFO, logger="carpet_planner.http"):
+        response = client.get("/api/synthetic-private-path?value=synthetic-private-query")
+    assert response.status_code == 404
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    lines = [rec.message for rec in caplog.records if rec.name == "carpet_planner.http"]
+    assert lines
+    assert all("synthetic-private" not in line for line in lines)
+    assert json.loads(lines[-1])["path"] == "__unmatched__"
+
+
+def test_image_vulnerability_gate_fails_closed() -> None:
+    gate = _load_script_module("check_image_scan", "scripts/check_image_scan.py")
+    report = {"Results": [{"Vulnerabilities": [
+        {"Severity": "CRITICAL", "VulnerabilityID": "CVE-test-1", "PkgName": "one"},
+        {"Severity": "HIGH", "VulnerabilityID": "CVE-test-2", "PkgName": "two", "FixedVersion": "1.1"},
+        {"Severity": "HIGH", "VulnerabilityID": "CVE-test-3", "PkgName": "three"},
+    ]}]}
+    assert gate.evaluate(report) == (2, 1)  # type: ignore[attr-defined]
+    assert gate.evaluate({"Results": [{"Vulnerabilities": []}]}) == (0, 0)  # type: ignore[attr-defined]
+    with pytest.raises(ValueError):
+        gate.evaluate({"Results": []})  # type: ignore[attr-defined]

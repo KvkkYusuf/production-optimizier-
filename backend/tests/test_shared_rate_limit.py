@@ -16,6 +16,7 @@ from carpet_planner.auth.redis_rate_limiter import (
     RedisLoginRateLimiter,
     RedisRateLimitBackend,
     RedisScopedRateLimiter,
+    validate_production_redis_url,
 )
 
 
@@ -73,3 +74,29 @@ print(accepted)
         login.record_success("ip", "synthetic@example.invalid")
     with pytest.raises(RateLimitExceededError):
         RedisLoginRateLimiter(backend).check("ip", "synthetic@example.invalid")
+
+    # Distributed attempts cannot bypass the account ceiling, and rejected attempts
+    # must not consume an unrelated account/IP's reservation.
+    email = "distributed@example.invalid"
+    for i in range(20):
+        RedisLoginRateLimiter(backend).check(f"address-{i}", email)
+    with pytest.raises(RateLimitExceededError):
+        login.check("fresh-address", email)
+    login.check("fresh-address", "other@example.invalid")
+
+
+@pytest.mark.parametrize("options", [
+    "ssl_cert_reqs=none",
+    "ssl_check_hostname=false",
+    "ssl_check_hostname=&ssl_check_hostname=true",
+    "ssl_cert_reqs=required&ssl_cert_reqs=none",
+])
+def test_production_redis_rejects_tls_downgrade(options: str) -> None:
+    with pytest.raises(RuntimeError, match="certificate verification"):
+        validate_production_redis_url(f"rediss://:synthetic@cache.invalid/0?{options}")
+
+
+def test_production_redis_strict_url() -> None:
+    validate_production_redis_url(
+        "rediss://:synthetic@cache.invalid/0?ssl_cert_reqs=required&ssl_check_hostname=true"
+    )

@@ -223,7 +223,7 @@ def resolve_session_principal(
     current_time = now if now is not None else datetime.now(UTC)
 
     stmt = (
-        select(User, UserSite.site_id)
+        select(User.id, User.company_id, User.email, User.full_name, User.role, UserSite.site_id)
         .join(UserSession, UserSession.user_id == User.id)
         .outerjoin(
             UserSite,
@@ -240,8 +240,8 @@ def resolve_session_principal(
     if not rows:
         return None
 
-    user = rows[0][0]
-    allowed_site_ids = frozenset(site_id for _, site_id in rows if site_id is not None)
+    user = rows[0]
+    allowed_site_ids = frozenset(row.site_id for row in rows if row.site_id is not None)
     return Principal(
         user_id=user.id,
         company_id=user.company_id,
