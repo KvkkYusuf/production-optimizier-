@@ -47,7 +47,7 @@ def _to_run_response(run: OptimizationRun) -> OptimizationRunResponse:
         solver_version=run.solver_version,
         model_version=run.model_version,
         random_seed=run.random_seed,
-        input_snapshot=dict(run.input_snapshot),
+        input_snapshot={k: v for k, v in run.input_snapshot.items() if k != "solver_inputs"},
         parameters=dict(run.parameters),
         status=run.status,
         runtime_seconds=run.runtime_seconds,

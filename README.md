@@ -16,6 +16,7 @@ Halı üretim tesisleri için güvenli, denetlenebilir ve tesis kapsamlı üreti
 ## Hızlı Başlangıç
 
 ### 1. Yerel Demo ve Sentetik Laboratuvar Veri Seti (Sentetik Veri)
+Geliştirme: Python 3.12 ve Node.js 24.15+ (24.x); frontend `npm ci` ile kilit dosyasından, backend `python -m pip install -c backend/constraints-py312.txt -e "./backend[dev]"` ile doğrulanmış sürümlerden kurulur. Üretim (`APP_ENV=production`) yalnız pilot çalışma alanını açar, anonim demo uç noktalarını kaydetmez.
 ```powershell
 .\scripts\start_demo.ps1
 # End-to-end canlı HTTP provası (harici bağlantı gerektirmez):
@@ -44,5 +45,5 @@ docker compose up -d
 .\.venv\Scripts\python.exe scripts/bootstrap_pilot_site.py --company "<Sirket>" --site "<Tesis>" --admin-email admin@example.com
 ```
 - TLS/HSTS reverse proxy, ayrı Dramatiq worker ve üretim konteyner şablonları: [`deploy/README.md`](deploy/README.md) (`deploy/docker-compose.prod.yml`, `deploy/nginx.conf`, `backend/Dockerfile`, `frontend/Dockerfile`)
-- Sürekli entegrasyon kapıları (lint, strict mypy, Alembic round-trip, PostgreSQL 17 testleri, demo provası, konteyner derleme): [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
+- Sürekli entegrasyon kapıları (lint, strict mypy, Alembic round-trip, PostgreSQL 17 ve Redis 7 ayrı worker testi, demo provası, backend/frontend bağımlılık taramaları, konteyner derleme): [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
 - Güvenlik, KVKK, yedekleme/kurtarma ve UAT dokümanları [`docs/compliance/`](docs/compliance/) altındadır.

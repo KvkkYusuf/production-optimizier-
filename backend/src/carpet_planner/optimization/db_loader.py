@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import uuid
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any, Literal
@@ -683,7 +685,33 @@ def load_site_planning_context(
         is_demo_data=False,
         duration_overrides=tuple(duration_overrides),
     )
+    # Preserve the normalized solver inputs (not free-form data-owner / incident text).
+    snapshot_dataset = asdict(dataset)
+    for key, records in list(snapshot_dataset.items()):
+        if isinstance(records, (list, tuple)):
+            normalized = []
+            for record in records:
+                row = dict(record)
+                row.pop("data_owner", None)
+                row.pop("reason", None)
+                normalized.append(json.loads(json.dumps(row, sort_keys=True, default=str)))
+            snapshot_dataset[key] = sorted(normalized, key=lambda r: json.dumps(r, sort_keys=True))
+    solver_inputs = {
+        "dataset": snapshot_dataset,
+        "site_timezone": site.timezone,
+        "horizon_start": horizon_start.astimezone(UTC).isoformat(),
+        "horizon_end": horizon_end.astimezone(UTC).isoformat(),
+        "include_downtime": include_downtime,
+        "order_lines": sorted((key, str(value)) for key, value in order_line_ids_by_sched_no.items()),
+        "product_operations": sorted((key[0], key[1], str(value)) for key, value in product_operation_ids_by_key.items()),
+        "machines": sorted((key, str(value)) for key, value in machine_ids_by_code.items()),
+        "quantities": sorted((key, str(value)) for key, value in remaining_qty_by_sched_no.items()),
+    }
+    input_digest = hashlib.sha256(json.dumps(solver_inputs, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     input_snapshot: dict[str, Any] = {
+        "solver_snapshot_version": 1,
+        "solver_input_sha256": input_digest,
+        "solver_inputs": solver_inputs,
         "site_id": str(site_id),
         "site_timezone": site.timezone,
         "horizon_start": horizon_start.astimezone(UTC).isoformat(),

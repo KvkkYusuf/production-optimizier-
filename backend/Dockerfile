@@ -10,6 +10,7 @@ RUN groupadd --gid 10001 appuser && \
 WORKDIR /app
 
 COPY backend/pyproject.toml ./backend/pyproject.toml
+COPY backend/constraints-py312.txt ./backend/constraints-py312.txt
 COPY backend/src ./backend/src
 COPY backend/alembic ./backend/alembic
 COPY backend/alembic.ini ./backend/alembic.ini
@@ -17,7 +18,7 @@ COPY data/demo ./data/demo
 COPY scripts/bootstrap_pilot_site.py ./scripts/bootstrap_pilot_site.py
 
 RUN pip install --upgrade pip && \
-    pip install ./backend && \
+    pip install -c backend/constraints-py312.txt ./backend && \
     chown -R appuser:appuser /app
 
 USER appuser

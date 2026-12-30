@@ -5,6 +5,7 @@ interface KpiComparisonCardsProps {
   baselineKpi: PlanKpiDto;
   optimizedKpi: PlanKpiDto | null;
   deltas: ComparisonDeltasDto | null;
+  solutionLabel?: string;
 }
 
 interface CardSpec {
@@ -21,6 +22,7 @@ export function KpiComparisonCards({
   baselineKpi,
   optimizedKpi,
   deltas,
+  solutionLabel = "CP-SAT",
 }: KpiComparisonCardsProps) {
   const cards: CardSpec[] = [
     {
@@ -97,7 +99,7 @@ export function KpiComparisonCards({
                   <span className="kpi-num">{card.baselineText}</span>
                 </div>
                 <div className="kpi-row">
-                  <span className="kpi-label">CP-SAT:</span>
+                  <span className="kpi-label">{solutionLabel}:</span>
                   <span className="kpi-num kpi-opt">
                     {card.optimizedText ?? "Plan üretilmedi"}
                   </span>

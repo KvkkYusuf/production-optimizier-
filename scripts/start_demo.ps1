@@ -12,7 +12,7 @@ if (-not (Test-Path $VenvPython)) {
 }
 
 if (-not (Test-Path $NodeModules)) {
-    Write-Error "Frontend dependencies not found at $NodeModules. Run 'npm install' in frontend/ first."
+    Write-Error "Frontend dependencies not found at $NodeModules. Run 'npm ci' in frontend/ first."
     exit 1
 }
 

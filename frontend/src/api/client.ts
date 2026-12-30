@@ -69,3 +69,8 @@ export async function fetchDemoReschedule(
   });
   return parseJsonOrThrow<DemoRescheduleResponse>(response);
 }
+
+export async function fetchRuntimeMode(): Promise<{ demo_enabled: boolean }> {
+  const response = await fetch("/health", { headers: { Accept: "application/json" } });
+  return parseJsonOrThrow<{ demo_enabled: boolean }>(response);
+}

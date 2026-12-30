@@ -67,6 +67,8 @@ class ScheduleComparison:
     makespan_minutes: MetricDelta | None
     on_time_delivery_rate: MetricDelta | None
     machine_utilization_rate: MetricDelta | None
+    solver_status: str | None = None
+    solution_source: str = "cp_sat"
 
     def format_summary(self) -> str:
         """Render a concise human-readable comparison report."""
@@ -78,7 +80,8 @@ class ScheduleComparison:
             ),
             (
                 f"Baseline: {self.baseline_kpi.algorithm} ({self.baseline_kpi.status}) | "
-                f"Optimized: CP-SAT ({self.optimized_status}, {self.solve_time_seconds:.2f}s)"
+                f"CP-SAT search: {self.solver_status or self.optimized_status} | "
+                f"Selected: {self.solution_source} ({self.optimized_status}, {self.solve_time_seconds:.2f}s)"
             ),
         ]
         if (
@@ -108,7 +111,7 @@ class ScheduleComparison:
             for label, md in rows:
                 pct_str = "n/a" if md.improvement_pct is None else f"{md.improvement_pct:+.2f}%"
                 lines.append(
-                    f"  - {label}: EDD={md.baseline} | CP-SAT={md.optimized} | "
+                    f"  - {label}: EDD={md.baseline} | {self.solution_source}={md.optimized} | "
                     f"delta={md.delta} ({pct_str})"
                 )
 
@@ -170,6 +173,8 @@ def compare_plans(
             baseline_plan=baseline_plan,
             optimized_plan=None,
             optimized_status=optimized_result.status,
+            solver_status=optimized_result.solver_status or optimized_result.status,
+            solution_source=optimized_result.solution_source if optimized_result.plan else "none",
             solve_time_seconds=optimized_result.solve_time_seconds,
             baseline_kpi=baseline_kpi,
             optimized_kpi=None,
@@ -191,6 +196,8 @@ def compare_plans(
         baseline_plan=baseline_plan,
         optimized_plan=optimized_result.plan,
         optimized_status=optimized_result.status,
+        solver_status=optimized_result.solver_status or optimized_result.status,
+        solution_source=optimized_result.solution_source,
         solve_time_seconds=optimized_result.solve_time_seconds,
         baseline_kpi=baseline_kpi,
         optimized_kpi=optimized_kpi,

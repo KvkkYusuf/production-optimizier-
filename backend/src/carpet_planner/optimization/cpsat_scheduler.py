@@ -46,12 +46,15 @@ class CpSatConfig:
     use_edd_hint: bool = True
     horizon_buffer_days: int = 7
     objective_mode: str = "tardiness_first"
+    random_seed: int = 0
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.max_time_seconds) or self.max_time_seconds <= 0:
             raise ValueError("max_time_seconds must be positive")
         if self.num_workers < 1:
             raise ValueError("num_workers >= 1")
+        if not 0 <= self.random_seed <= 2_147_483_647:
+            raise ValueError("random_seed must be a nonnegative 32-bit integer")
         if self.horizon_buffer_days < 0:
             raise ValueError("horizon_buffer_days must be >= 0")
         if self.objective_mode not in VALID_OBJECTIVE_MODES:
@@ -82,6 +85,8 @@ class CpSatSolveResult:
     solve_time_seconds: float
     objective_value: float | None
     best_objective_bound: float | None
+    solver_status: str | None = None
+    solution_source: str = "cp_sat"
 
 
 class _CancelAwareSolutionCallback(cp_model.CpSolverSolutionCallback):
@@ -128,12 +133,38 @@ class _CandidateVars:
     dur: cp_model.IntVar | int
 
 
-def _plan_rank(plan: SchedulePlan) -> tuple[int, int, int]:
-    return (
-        plan.metrics.weighted_lateness_minutes,
-        plan.metrics.makespan_minutes,
-        plan.metrics.total_setup_minutes,
-    )
+def _plan_rank(plan: SchedulePlan, mode: str, scale: int) -> tuple[int, int]:
+    late = plan.metrics.weighted_lateness_minutes
+    makespan = plan.metrics.makespan_minutes
+    score = {
+        "tardiness_first": late * scale + makespan,
+        "balanced": 10 * late + makespan,
+        "makespan_first": late + makespan * scale,
+    }[mode]
+    return score, plan.metrics.total_setup_minutes
+
+
+def _select_incumbent(
+    baseline: SchedulePlan | None,
+    stage1: SchedulePlan | None,
+    full: SchedulePlan | None,
+    *,
+    mode: str,
+    scale: int,
+) -> tuple[SchedulePlan | None, str]:
+    """Keep a verified baseline unless another plan meets the selected quality gate."""
+    candidates = [(p, source) for p, source in (
+        (full, "cp_sat"), (stage1, "stage1_hybrid"), (baseline, "edd_fallback")
+    ) if p is not None]
+    if baseline is not None and mode == "tardiness_first":
+        # The default demonstration promises no regression in either tardiness or setup.
+        candidates = [(p, source) for p, source in candidates if (
+            p.metrics.weighted_lateness_minutes <= baseline.metrics.weighted_lateness_minutes
+            and p.metrics.total_setup_minutes <= baseline.metrics.total_setup_minutes
+        )]
+    if not candidates:
+        return None, "none"
+    return min(candidates, key=lambda item: _plan_rank(item[0], mode, scale))
 
 
 def _build_calendar_tables(cal: MachineCalendar) -> _MachineCalendarTables:
@@ -352,7 +383,10 @@ def _solve_stage1_warm_start(
     stage1_time: float,
     num_workers: int,
     objective_mode: str = "tardiness_first",
+    random_seed: int = 0,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> SchedulePlan | None:
+    stage_deadline = time.perf_counter() + stage1_time
     orders = sorted(dataset.orders, key=lambda o: o.order_no)
     if len(orders) < 6 or stage1_time < 1.0:
         return None
@@ -535,9 +569,14 @@ def _solve_stage1_warm_start(
                 model.add_hint(lit, int((a, b) in chosen_pairs))
 
     solver = cp_model.CpSolver()
-    solver.parameters.max_time_in_seconds = stage1_time
+    remaining = stage_deadline - time.perf_counter()
+    if remaining <= 0 or (cancel_check is not None and cancel_check()):
+        return None
+    solver.parameters.max_time_in_seconds = remaining
     solver.parameters.num_workers = num_workers
-    status = solver.solve(model)
+    solver.parameters.random_seed = random_seed
+    callback = _CancelAwareSolutionCallback(cancel_check) if cancel_check is not None else None
+    status = solver.solve(model, callback)
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         return None
 
@@ -638,6 +677,7 @@ def solve_cpsat(
     total_start = time.perf_counter()
     solver_cfg = solver_config if solver_config is not None else CpSatConfig()
     plan_start = config.plan_start_utc.astimezone(UTC)
+    deadline = total_start + solver_cfg.max_time_seconds
 
     if cancel_check is not None and cancel_check():
         return CpSatSolveResult(
@@ -665,6 +705,8 @@ def solve_cpsat(
     if solver_cfg.use_edd_hint:
         try:
             edd_plan = schedule_edd(dataset, config)
+            if verify_schedule(dataset, edd_plan, config):
+                edd_plan = None
         except ValueError:
             edd_plan = None
 
@@ -724,16 +766,36 @@ def solve_cpsat(
             caps_by_key=caps_by_key,
             transition_lookup=transition_lookup,
             transition_machines=transition_machines,
-            stage1_time=solver_cfg.max_time_seconds * 0.5,
+            stage1_time=min(solver_cfg.max_time_seconds * 0.35, max(0.0, deadline - time.perf_counter())),
             num_workers=solver_cfg.num_workers,
             objective_mode=solver_cfg.objective_mode,
+            random_seed=solver_cfg.random_seed,
+            cancel_check=cancel_check,
         )
 
-    best_hint_plan: SchedulePlan | None = None
-    if edd_plan is not None and stage1_plan is not None:
-        best_hint_plan = stage1_plan if _plan_rank(stage1_plan) < _plan_rank(edd_plan) else edd_plan
-    else:
-        best_hint_plan = stage1_plan if stage1_plan is not None else edd_plan
+    scale = horizon_minutes + 1
+    best_hint_plan, _ = _select_incumbent(
+        edd_plan, stage1_plan, None, mode=solver_cfg.objective_mode, scale=scale
+    )
+
+    def fallback(raw_status: str) -> CpSatSolveResult:
+        if cancel_check is not None and cancel_check():
+            return CpSatSolveResult("CANCELLED", None, time.perf_counter() - total_start, None, None)
+        candidate, source = _select_incumbent(
+            edd_plan, stage1_plan, None, mode=solver_cfg.objective_mode, scale=scale
+        )
+        return CpSatSolveResult(
+            status="FEASIBLE" if candidate is not None else raw_status,
+            plan=candidate,
+            solve_time_seconds=time.perf_counter() - total_start,
+            objective_value=None,
+            best_objective_bound=None,
+            solver_status=raw_status,
+            solution_source=source,
+        )
+
+    if time.perf_counter() >= deadline:
+        return fallback("UNKNOWN")
 
     ops: list[tuple[Order, ProductRoutingStep]] = []
     op_index_by_key: dict[tuple[str, int], int] = {}
@@ -759,6 +821,8 @@ def solve_cpsat(
     candidates_by_machine: dict[str, list[_CandidateVars]] = defaultdict(list)
 
     for op_idx, (order_obj, step_obj) in enumerate(ops):
+        if time.perf_counter() >= deadline:
+            return fallback("UNKNOWN")
         cap_key = (
             order_obj.site_code,
             order_obj.product_code,
@@ -900,6 +964,8 @@ def solve_cpsat(
     ] = {}
 
     for m_code, machine_cands in candidates_by_machine.items():
+        if time.perf_counter() >= deadline:
+            return fallback("UNKNOWN")
         intervals: list[cp_model.IntervalVar] = []
         for cand in machine_cands:
             iv_var = model.new_optional_interval_var(
@@ -932,6 +998,8 @@ def solve_cpsat(
                 arc_lits[(cand_i.op_idx, None)] = last_lit
 
             for local_i, cand_i in enumerate(machine_cands):
+                if time.perf_counter() >= deadline:
+                    return fallback("UNKNOWN")
                 node_i = local_i + 1
                 pc_i = product_by_code[ops[cand_i.op_idx][0].product_code].pattern_color_key
                 for local_j, cand_j in enumerate(machine_cands):
@@ -1040,10 +1108,13 @@ def solve_cpsat(
             best_objective_bound=None,
         )
 
-    remaining_time = max(0.5, solver_cfg.max_time_seconds - (time.perf_counter() - total_start))
+    remaining_time = deadline - time.perf_counter()
+    if remaining_time <= 0:
+        return fallback("UNKNOWN")
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = remaining_time
     solver.parameters.num_workers = solver_cfg.num_workers
+    solver.parameters.random_seed = solver_cfg.random_seed
     callback = _CancelAwareSolutionCallback(cancel_check) if cancel_check is not None else None
     status = solver.solve(model, callback)
     status_name = str(solver.status_name(status))
@@ -1059,14 +1130,8 @@ def solve_cpsat(
         )
 
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-        if status == cp_model.UNKNOWN and stage1_plan is not None:
-            return CpSatSolveResult(
-                status="FEASIBLE",
-                plan=stage1_plan,
-                solve_time_seconds=total_elapsed,
-                objective_value=None,
-                best_objective_bound=None,
-            )
+        if status == cp_model.UNKNOWN:
+            return fallback(status_name)
         return CpSatSolveResult(
             status=status_name,
             plan=None,
@@ -1130,23 +1195,27 @@ def solve_cpsat(
         algorithm="CP-SAT",
         status=status_name,
     )
-    if (
-        status != cp_model.OPTIMAL
-        and stage1_plan is not None
-        and _plan_rank(stage1_plan) < _plan_rank(full_plan)
-    ):
+    if verify_schedule(dataset, full_plan, config):
+        raise RuntimeError("CP-SAT returned a schedule that failed verification")
+    selected, source = _select_incumbent(
+        edd_plan, stage1_plan, full_plan, mode=solver_cfg.objective_mode, scale=scale
+    )
+    if source != "cp_sat":
+        # Do not attach another solution's objective/bound or claim optimality.
         return CpSatSolveResult(
-            status="FEASIBLE",
-            plan=stage1_plan,
-            solve_time_seconds=total_elapsed,
-            objective_value=float(solver.objective_value),
-            best_objective_bound=float(solver.best_objective_bound),
+            status="FEASIBLE" if selected is not None else "UNKNOWN",
+            plan=selected,
+            solve_time_seconds=time.perf_counter() - total_start,
+            objective_value=None,
+            best_objective_bound=None,
+            solver_status=status_name,
+            solution_source=source,
         )
-
     return CpSatSolveResult(
         status=status_name,
         plan=full_plan,
-        solve_time_seconds=total_elapsed,
+        solve_time_seconds=time.perf_counter() - total_start,
         objective_value=float(solver.objective_value),
         best_objective_bound=float(solver.best_objective_bound),
+        solver_status=status_name,
     )

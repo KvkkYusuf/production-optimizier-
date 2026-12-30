@@ -1,14 +1,15 @@
 # Durum (en fazla 30 satır)
-- Aktif kart: S5.1 / Faz 1 Keşif & Pilot Saha Hazırlığı (`factory-discovery-workbook.xlsx`, `data/synthetic_pilot/`, `scripts/seed_synthetic_pilot_db.py`, `deploy/`, `.github/workflows/ci.yml` yeşil `5acc1eb`; pilot fabrika görüşmesi, saha verisi `S5.2` ve canlı pilot `S5.3` bekleniyor)
-- Son tamamlanan: Faz 2–5 yazılımsal kapanışı (`PHASE_02`–`PHASE_05`) — ürün ailesi/ürün/operasyon/makine/yetkinlik/vardiya-tatil/rota/sipariş kalemi CRUD + uyumluluk ve değişiklik geçmişi (`master_data/service.py`, `PilotMasterDataPanel.tsx`)
-- Önceki tamamlananlar: Faz 10 (`PHASE_10_PILOT_HARDENING.md`), Faz 9 (`PHASE_09_DYNAMIC_RESCHEDULING.md`), Faz 8 (`PHASE_08_INTEGRATIONS.md`), Faz 7 (`PHASE_07_PREDICTION.md`), Faz 6 (`PHASE_06_EXECUTION_FEEDBACK.md`)
-- Bekleyen karar: yok (ADR-001/002/003 kabul edildi)
-- Gerçek fabrika verisi: yok (S5.1 anlaşma + gerçek CSV/Excel + OT saha envanteri bekleniyor)
-- Son PostgreSQL 17 doğrulaması (Docker ephemeral `postgres:17-alpine`, güncel oturum):
-  - `pytest backend/tests -q` (tüm paket: Faz 2–10 + `test_master_data_pg.py` dahil): **149 passed, 0 skipped**
-  - `scripts/backup_restore_drill.py` -> `status: "passed"` (`0004_pilot_feedback_baselines`, 35 tablo, `100826 B`, `7.11 s`; önceki doğrulama)
-- Son sentetik SLO kıyaslaması (`scripts/benchmark_pilot_slo.py`, gerçek fabrika KPI'sı değildir):
-  - 40 eşzamanlı okuma: `p95=55.507 ms`, `262.93 req/s`, `0` hata; PG 17 probu (30x): `p95=0.998 ms`, `0` hata; CP-SAT 12 sentetik sipariş: `OPTIMAL` `1.133 s` (`cpu=5.672 s`, `0.285 MiB`)
-- Son tam paket kontrolü (sandboxed):
-  - Backend: `pytest` -> **132 passed, 37 skipped** (`TEST_DATABASE_URL` olmadan); `ruff` -> `All checks passed!`; `mypy src` -> `0 issues` (92 dosya)
-  - Frontend: `npm run typecheck`, `npm run test` (**19 passed** / 3 dosya), `npm run build` (56 modül temiz)
+- Aktif kart: S5.1 / Faz 1 Keşif & Pilot Saha Hazırlığı; yazılı pilot anlaşması, S5.2 doğrulanmış saha verisi, S5.3 canlı öneri modu kabulü bekleniyor.
+- Son teknik çalışma (30.12.2026): R1 RC1 — `b7e3738` tabanlı yerel geliştirme dalı; çözücü kalite koruması, seed/snapshot, API demo izolasyonu, TLS ve bağımlılık sabitleme.
+- R1 kanıtları ve kalan yayın kapıları: `docs/release/R1_ACCEPTANCE.md`.
+- CP-SAT araması başarısız/gerileyen aday üretirse doğrulanmış EDD alternatifi gerçek kaynak etiketiyle sunulur; varsayılan amaçta ağırlıklı gecikme/hazırlık kötüleşmez. Taslak insan onayı gerektirir.
+- İşçi: gerçek Redis broker ve bağımsız Dramatiq worker ile taslak üretimi; değişen snapshot güvenli red. Üretim bağlantılarında DB SSL verify-full ve authenticated rediss.
+- Temiz Python 3.12 / pytest 9.0.3, PostgreSQL 17.12 + Redis 6.2.14: **174 passed, 0 failed, 0 skipped** (3 deprecation uyarısı); Alembic upgrade/downgrade/upgrade başarılı; Ruff/Mypy temiz.
+- Node 24 frontend: npm ci, typecheck, **21 passed / 3 dosya**, build başarılı; npm audit 0 ve pip-audit 51 sabit paket / 0 bilinen açık.
+- Yerel Chromium: üretim bundle/gerçek API ile demo, Gantt seçimi, arıza, mobil ana kontrolleri ve üretim modunda demo izolasyonu başarılı.
+- PostgreSQL TLS: canlı loopback verify-full kabulü; düz metin, yanlış hostname ve yanlış parola red.
+- HTTP demo 4/4; sentetik 100 okuma/10 eşzamanlı p95 295,766 ms / 0 hata, PG 30 prob p95 4,048 ms; 30 sipariş 6,095 s, stage1_hybrid ve ham UNKNOWN. Standart yazma ölçülmedi.
+- Önceki tamamlananlar: Faz 2–10 yazılımsal kapanışları (CRUD, planlama, gerçekleşen üretim, ML, salt okunur entegrasyonlar ve pilot hazırlık).
+- Önceki backup/restore kanıtı: `0004_pilot_feedback_baselines`, 35 tablo, 100826 B, 7.11 s; bu sürümde tekrar edilmedi.
+- Açık: Docker/Compose imajı ve Redis 7 TLS gerçek yığını, ayrı DB rolleri, backup/restore tekrarı, temsili 10k/100k SLO/çok süreçli rate limit ve pilot geri bildirim/UAT.
+- Gerçek fabrika verisi: yok; PLC/OT yazma yok. Canlı yayın ve uzak repo aktarımı yapılmadı.

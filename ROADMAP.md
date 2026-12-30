@@ -26,6 +26,7 @@ Kısaltma: TR=docs/01, DB=docs/02 + 02a, OPT=docs/03 + 03a, SEC=docs/04_SECURITY
 | S4.5 | Gizlilik (KVKK), veri sözleşmesi, yedekten dönüş | SEC §4, rules/10 | Kontrol listesi tamam |
 
 ## C — Pilot
+R1 teknik kabul kapısı: S5.1 görüşmeleri devam edebilir; gerçek veriye/pilota geçmeden kalite, snapshot, güvenlik ve bütünleşik test kapıları doğrulanır. R2/R3 saha yükü, TLS dağıtımı, yedekleme ve operasyon kabulü `S5.2–S5.3` ön koşullarıdır.
 | S5.1 | Pilot fabrika bul, demo göster | - | Yazılı pilot anlaşması |
 | S5.2 | Gerçek rota, hız, geçiş, vardiya al | P1, data/templates | Fabrika onayı (verified) |
 | S5.3 | Öneri modunda pilot, baz KPI ile kıyas | P10, TR §8 | Ölçüm yöntemiyle rapor |

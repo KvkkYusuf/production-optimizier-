@@ -130,6 +130,8 @@ def enqueue_optimization_run_idempotent(
         raise ValueError("horizon_end must be strictly after horizon_start.")
     if not (1.0 <= max_time_seconds <= 300.0):
         raise ValueError("max_time_seconds must be between 1 and 300.")
+    if random_seed is not None and not 0 <= random_seed <= 2_147_483_647:
+        raise ValueError("random_seed must be a nonnegative 32-bit integer")
     clean_name = plan_name.strip()
     if not clean_name:
         raise ValueError("plan_name must not be blank.")

@@ -171,6 +171,8 @@ class DemoCompareResponse(BaseModel):
     site_timezone: str
     include_downtime: bool
     optimized_status: str
+    solver_status: str | None = None
+    solution_source: str = "cp_sat"
     solve_time_seconds: float
     constraints_applied: list[str]
     warnings: list[ValidationIssueDto]

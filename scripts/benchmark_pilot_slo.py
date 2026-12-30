@@ -97,16 +97,16 @@ def evaluate_slo_targets(
     write_p95_ms: float | None,
     solver_runtime_s: float,
     solver_limit_s: float,
-) -> dict[str, bool]:
+) -> dict[str, bool | None]:
     """Evaluate measured metrics against docs/04_PERFORMANCE_SLOS.md section 1 targets."""
     read_ok = read_p95_ms is not None and read_p95_ms <= 500.0
-    write_ok = write_p95_ms is None or write_p95_ms <= 700.0
+    write_ok = None if write_p95_ms is None else write_p95_ms <= 700.0
     solver_ok = solver_runtime_s <= (solver_limit_s + 5.0)
     return {
         "read_p95_under_500ms": read_ok,
         "write_p95_under_700ms": write_ok,
         "solver_bounded_runtime": solver_ok,
-        "all_passed": read_ok and write_ok and solver_ok,
+        "all_passed": False if not read_ok or not solver_ok or write_ok is False else write_ok,
     }
 
 
@@ -175,7 +175,7 @@ def _benchmark_compare_endpoint(
                 started = time.perf_counter()
                 resp = client.post(
                     "/api/v1/demo/compare",
-                    json={"solver_time_limit_seconds": 2.0, "include_downtime": False},
+                    json={"max_time_seconds": 2.0, "include_downtime": False},
                 )
                 latencies.append((time.perf_counter() - started) * 1000.0)
                 if resp.status_code >= 400:
@@ -249,6 +249,8 @@ def _benchmark_solver(
         "target_orders": target_orders,
         "horizon_days": horizon_days,
         "status": result.status,
+        "solver_status": result.solver_status,
+        "solution_source": result.solution_source,
         "wall_runtime_seconds": round(wall_seconds, 3),
         "cpu_seconds": round(cpu_seconds, 3),
         "solve_time_seconds": round(result.solve_time_seconds, 3),
@@ -314,6 +316,7 @@ def _render_markdown(report: dict[str, Any]) -> str:
         "",
         "## CP-SAT Sentetik Ölçekleme",
         f"- Sipariş sayısı: `{solver_stats['target_orders']}` | Durum: `{solver_stats['status']}`",
+        f"- Ham solver durumu: `{solver_stats['solver_status']}` | Çözüm kaynağı: `{solver_stats['solution_source']}`",
         f"- Süre: `{solver_stats['wall_runtime_seconds']} s` | CPU: `{solver_stats['cpu_seconds']} s` | Gap: `{solver_stats['gap_percent']}%` | Peak RAM (tracemalloc): `{solver_stats['peak_traced_memory_mib']} MiB`",
         "",
         "## Veritabanı Havuz Probu",
@@ -325,7 +328,10 @@ def _render_markdown(report: dict[str, Any]) -> str:
         "",
         "## SLO Değerlendirmesi (`docs/04_PERFORMANCE_SLOS.md` §1)",
         f"- Okuma API p95 <= 500 ms: `{'PASS' if slo['read_p95_under_500ms'] else 'FAIL'}`",
-        f"- Yazma/Compare p95 <= 700 ms: `{'PASS' if slo['write_p95_under_700ms'] else 'FAIL'}`",
+        (
+            f"- Yazma/Compare p95 <= 700 ms: `{'PASS' if slo['write_p95_under_700ms'] else 'FAIL'}`"
+            if report['write_compare_api'] is not None else "- Yazma/Compare: ölçülmedi."
+        ),
         f"- Solver sınırlı çalışma süresi: `{'PASS' if slo['solver_bounded_runtime'] else 'FAIL'}`",
     ]
     return "\n".join(lines) + "\n"

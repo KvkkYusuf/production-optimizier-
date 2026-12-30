@@ -247,6 +247,12 @@ def test_benchmark_helpers_scale_and_evaluate_slos() -> None:
     assert slo_fail["all_passed"] is False
     assert slo_fail["read_p95_under_500ms"] is False
 
+    slo_unmeasured = bench.evaluate_slo_targets(
+        read_p95_ms=42.0, write_p95_ms=None, solver_runtime_s=2.5, solver_limit_s=5.0,
+    )
+    assert slo_unmeasured["write_p95_under_700ms"] is None
+    assert slo_unmeasured["all_passed"] is None
+
 
 def test_auth_settings_production_enforces_https_allowed_origins(
     monkeypatch: pytest.MonkeyPatch,
@@ -308,3 +314,14 @@ def test_security_posture_and_operational_alerts_without_leaking_secrets() -> No
         "ML_DRIFT_DETECTED",
         "OT_TELEMETRY_STALE",
     }
+
+
+def test_production_connection_security_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    from carpet_planner.worker.queue import DramatiqOptimizationQueue
+    monkeypatch.setenv("APP_ENV", "production")
+    with pytest.raises(RuntimeError, match="verify-full"):
+        create_db_engine("postgresql+psycopg://db.invalid/test")
+    with pytest.raises(RuntimeError, match="authenticated rediss"):
+        DramatiqOptimizationQueue(redis_url="redis://cache.invalid/0")
+    with pytest.raises(RuntimeError, match="certificate verification"):
+        DramatiqOptimizationQueue(redis_url="rediss://:synthetic@cache.invalid/0?ssl_cert_reqs=none")

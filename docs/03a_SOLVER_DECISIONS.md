@@ -17,3 +17,9 @@ Fabrika bölmeye izin vermiyorsa işi partilere ayır. Spike tek makine/tek takv
 Sırayla: (1) ağırlıklı gecikme, (2) makespan. Enerji/maliyet, verisi ve şema alanı olmadan eklenmez.
 ## Malzeme
 Yetersiz malzemede siparişi solver'a vermeden engelle ve listele.
+
+## R1 kalite / kaynak bilgisi
+- CP-SAT aramasının durumu ile seçilen taslağın geçerlilik durumu ayrıdır. Varsayılan `tardiness_first` modunda doğrulanmış EDD bazından ağırlıklı gecikme veya toplam setup bakımından daha kötü aday seçilmez. Diğer amaç modlarında tanımlı amaç değeri önceliklidir.
+- Süre dolduğunda veya aday kalite kapısını geçemediğinde doğrulanmış EDD (`edd_fallback`) ya da ilk aşama + downstream hibrit (`stage1_hybrid`) FEASIBLE taslak olarak seçilebilir; tam CP-SAT optimal sonucu değildir. Bu taslaklara farklı çözümün amaç değeri/gap'i atanmaz. INFEASIBLE/MODEL_INVALID/CANCELLED durumları fallback ile gizlenmez.
+- Her iki çözüm aşamasında seed ve işçi sayısı uygulanır; paralel aramanın bit düzeyinde tekrar üretilebilirliği garanti edilmez. Toplam süre bütçesi model kurulumundan itibaren hesaplanır; Python ön/son işlem maliyeti ayrıca ölçülür.
+- Kuyruk snapshot'ı normalize edilmiş solver girdilerini ve SHA-256 özetini içerir. Worker değişmiş/legacy doğrulanamayan girdileri reddeder; yeniden istek gerekir. Detaylı girdiler normal API liste yanıtında gösterilmez.

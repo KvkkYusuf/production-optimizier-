@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+
 from carpet_planner.integrations import load_demo_dataset_or_raise
 from carpet_planner.optimization import CpSatConfig, solve_cpsat
 from carpet_planner.planning import (
@@ -277,10 +279,38 @@ def test_cpsat_solves_full_demo_dataset_without_conflicts_and_beats_edd() -> Non
 
     assert result.status in {"OPTIMAL", "FEASIBLE"}
     assert result.plan is not None
-    assert result.plan.algorithm == "CP-SAT"
+    if result.solution_source == "edd_fallback":
+        assert result.plan.algorithm == "EDD"
+        assert result.status == "FEASIBLE"
+        assert result.objective_value is None and result.best_objective_bound is None
+    else:
+        assert result.plan.algorithm == "CP-SAT"
     assert result.plan.is_demo_data is True
     assert verify_schedule(dataset, result.plan, config) == []
     assert (
         result.plan.metrics.weighted_lateness_minutes
         <= edd_plan.metrics.weighted_lateness_minutes
     )
+
+
+def test_unknown_solver_preserves_verified_edd_and_seed(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ortools.sat.python import cp_model
+
+    dataset = load_demo_dataset_or_raise(DEMO_DATA_DIR)
+    config = ScheduleConfig(plan_start_utc=DEMO_START_UTC, site_timezone="Europe/Istanbul")
+    seen_seeds: list[int] = []
+
+    def no_solution(self: cp_model.CpSolver, *args: object, **kwargs: object) -> int:
+        seen_seeds.append(self.parameters.random_seed)
+        return cp_model.UNKNOWN
+
+    monkeypatch.setattr(cp_model.CpSolver, "solve", no_solution)
+    result = solve_cpsat(dataset, config, CpSatConfig(max_time_seconds=8.0, random_seed=123))
+    assert seen_seeds and all(seed == 123 for seed in seen_seeds)
+    assert result.solver_status == "UNKNOWN"
+    assert result.solution_source == "edd_fallback"
+    assert result.status == "FEASIBLE"
+    assert result.plan is not None and result.plan.algorithm == "EDD"
+    assert result.objective_value is None and result.best_objective_bound is None
+    assert verify_schedule(dataset, result.plan, config) == []
+    assert result.plan.metrics == schedule_edd(dataset, config).metrics

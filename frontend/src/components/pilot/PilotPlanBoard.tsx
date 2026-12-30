@@ -187,7 +187,7 @@ export function PilotPlanBoard({
 
                 return (
                   <tr key={plan.id}>
-                    <td>{plan.plan_name}</td>
+                    <td>{plan.plan_name}{(plan.objective_config.solution as { source?: string } | undefined)?.source === "edd_fallback" && <div className="muted">EDD güvenli alternatif</div>}</td>
                     <td>v{plan.version_no}</td>
                     <td>
                       <span className={`status-badge status-badge-${plan.status}`}>

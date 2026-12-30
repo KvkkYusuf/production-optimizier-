@@ -6,6 +6,7 @@ import os
 import uuid
 from collections.abc import Callable
 from typing import Any, Protocol, cast
+from urllib.parse import parse_qs, urlsplit
 
 import dramatiq
 from dramatiq.brokers.redis import RedisBroker
@@ -65,8 +66,15 @@ class DramatiqOptimizationQueue:
             resolved_broker = broker
         else:
             url = redis_url or os.environ.get("REDIS_URL", "").strip() or "redis://localhost:6379/0"
+            if os.environ.get("APP_ENV", "development").strip().lower() == "production":
+                parsed = urlsplit(url)
+                options = parse_qs(parsed.query)
+                if (parsed.scheme != "rediss" or not parsed.password
+                        or options.get("ssl_cert_reqs", ["required"]) != ["required"]
+                        or options.get("ssl_check_hostname", ["true"])[0].lower() not in {"true", "1"}):
+                    raise RuntimeError("Production Redis requires authenticated rediss with certificate verification.")
             broker_ctor = cast(Any, RedisBroker)
-            resolved_broker = broker_ctor(url=url)
+            resolved_broker = broker_ctor(url=url, socket_connect_timeout=5, socket_timeout=10)
 
         dramatiq.set_broker(resolved_broker)
         self.broker = resolved_broker

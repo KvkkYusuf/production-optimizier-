@@ -183,6 +183,30 @@ function buildMockResponse(): DemoCompareResponse {
 describe("App Gantt and Comparison UI", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    vi.spyOn(client, "fetchRuntimeMode").mockResolvedValue({ demo_enabled: true });
+  });
+
+  it("does not submit anonymous demo jobs when production disables demo", async () => {
+    vi.spyOn(client, "fetchRuntimeMode").mockResolvedValue({ demo_enabled: false });
+    const demo = vi.spyOn(client, "fetchDemoComparison");
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}", { status: 401 }));
+    render(<App />);
+    expect(await screen.findByRole("button", { name: "Pilot Çalışma Alanı" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Demo Modu" })).not.toBeInTheDocument();
+    expect(demo).not.toHaveBeenCalled();
+  });
+
+  it("labels an EDD fallback rather than claiming a CP-SAT solution", async () => {
+    const response = buildMockResponse();
+    response.solution_source = "edd_fallback";
+    response.solver_status = "UNKNOWN";
+    response.optimized_plan = response.baseline_plan;
+    response.optimized_kpi = response.baseline_kpi;
+    vi.spyOn(client, "fetchDemoComparison").mockResolvedValue(response);
+    render(<App />);
+    expect(await screen.findByText(/EDD güvenli alternatif: tam CP-SAT optimum sonucu değildir/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "EDD (Güvenli Alternatif)" })).toBeInTheDocument();
+    expect(screen.getByText(/Çözücü: UNKNOWN/i)).toBeInTheDocument();
   });
 
   it("renders Demo verisi badge, draft status, FEASIBLE label, KPIs, and Gantt bars", async () => {

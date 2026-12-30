@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import Engine, MetaData, create_engine
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 NAMING_CONVENTION: dict[str, str] = {
@@ -84,6 +85,11 @@ def create_db_engine(
 ) -> Engine:
     """Create a SQLAlchemy engine with connection pre-ping, bounded pool, and timeouts."""
     url = database_url if database_url is not None else get_database_url()
+    if os.environ.get("APP_ENV", "development").strip().lower() == "production":
+        parsed = make_url(url)
+        if (parsed.get_backend_name() != "postgresql" or parsed.query.get("sslmode") != "verify-full"
+                or not parsed.query.get("sslrootcert") or not parsed.password):
+            raise RuntimeError("Production database requires a password and sslmode=verify-full with sslrootcert.")
     cfg = pool_config if pool_config is not None else DbPoolConfig.from_env()
     kwargs: dict[str, Any] = {
         "pool_pre_ping": True,
@@ -94,6 +100,7 @@ def create_db_engine(
     }
     if url.startswith("postgresql"):
         kwargs["connect_args"] = {
+            "connect_timeout": 5,
             "options": (
                 f"-c statement_timeout={cfg.statement_timeout_ms} "
                 f"-c idle_in_transaction_session_timeout={cfg.idle_in_transaction_timeout_ms}"

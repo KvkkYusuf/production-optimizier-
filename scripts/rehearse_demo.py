@@ -69,7 +69,7 @@ def run_rehearsal() -> None:
     )
 
     try:
-        with httpx.Client(base_url=base_url, timeout=30.0) as client:
+        with httpx.Client(base_url=base_url, timeout=30.0, trust_env=False) as client:
             t0 = time.perf_counter()
             health = _wait_for_health(client, proc)
             assert health["status"] == "ok"
@@ -110,9 +110,14 @@ def run_rehearsal() -> None:
             assert "oee" in cmp_data["baseline_kpi"]["unavailable_kpis"]
             deltas = cmp_data["deltas"]
             assert deltas is not None
+            assert deltas["weighted_lateness"]["delta"] <= 0
+            assert deltas["setup_minutes"]["delta"] <= 0
+            if cmp_data["solution_source"] == "edd_fallback":
+                assert cmp_data["optimized_plan"]["algorithm"] == "EDD"
             print(
                 f"[3/4] POST /api/v1/demo/compare OK ({time.perf_counter() - t2:.2f}s) -> "
                 f"status={cmp_data['optimized_status']}, "
+                f"solver_status={cmp_data['solver_status']}, source={cmp_data['solution_source']}, "
                 f"setup_delta={deltas['setup_minutes']['delta']} min, "
                 f"weighted_late_delta={deltas['weighted_lateness']['delta']} min"
             )

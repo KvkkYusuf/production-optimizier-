@@ -127,6 +127,10 @@ def execute_optimization_run(
             return "failed"
 
         params = dict(run.parameters)
+        expected_digest = run.input_snapshot.get("solver_input_sha256")
+        effective_seed = int(run.random_seed if run.random_seed is not None else 0)
+        run.random_seed = effective_seed
+        params["solver_config"] = {"random_seed": effective_seed, "num_workers": 8}
         attempt_count = int(params.get("attempt_count") or 0) + 1
         max_attempts = max(1, int(params.get("max_attempts") or 3))
         params["attempt_count"] = attempt_count
@@ -192,6 +196,29 @@ def execute_optimization_run(
                         err_db.commit()
                 return "failed"
 
+        # Never solve a silently changed set of inputs or an unverifiable legacy run.
+        if not isinstance(expected_digest, str) or ctx.input_snapshot.get("solver_input_sha256") != expected_digest:
+            with session_factory() as stale_db:
+                stale_run = stale_db.scalar(
+                    select(OptimizationRun).where(OptimizationRun.id == run_id).with_for_update()
+                )
+                if stale_run is None:
+                    return "missing"
+                if stale_run.status != "running":
+                    return stale_run.status
+                stale_run.status = "failed"
+                stale_run.completed_at = datetime.now(UTC)
+                stale_run.runtime_seconds = Decimal(f"{time.monotonic() - started_clock:.3f}")
+                stale_run.infeasibility_report = {
+                    "code": "STALE_INPUT_SNAPSHOT",
+                    "message": "Planning inputs changed or snapshot is unverifiable; submit a new run.",
+                }
+                record_audit_event(stale_db, company_id=company_id, user_id=stale_run.requested_by,
+                                   entity_type="optimization_run", entity_id=stale_run.id,
+                                   action="snapshot_rejected", new_values={"code": "STALE_INPUT_SNAPSHOT"})
+                stale_db.commit()
+                return "failed"
+
         last_cancel_poll = 0.0
         cached_cancelled = False
 
@@ -222,7 +249,10 @@ def execute_optimization_run(
         objective_config = dict(raw_obj_cfg) if isinstance(raw_obj_cfg, dict) else {}
         raw_mode = objective_config.get("objective_mode")
         objective_mode = str(raw_mode) if raw_mode in VALID_OBJECTIVE_MODES else "tardiness_first"
-        solver_cfg = CpSatConfig(max_time_seconds=max_time_seconds, objective_mode=objective_mode)
+        solver_cfg = CpSatConfig(
+            max_time_seconds=max_time_seconds, objective_mode=objective_mode,
+            random_seed=effective_seed, num_workers=8,
+        )
         result = solve_cpsat(
             ctx.dataset,
             schedule_cfg,
@@ -304,6 +334,12 @@ def execute_optimization_run(
             return "cancelled"
 
         db_status = _SOLVER_STATUS_TO_DB.get(result.status, "unknown")
+        solution_metadata = {
+            "source": result.solution_source,
+            "solver_status": result.solver_status or result.status,
+            "selected_status": result.status,
+        }
+        run.parameters = {**run.parameters, "solution": solution_metadata}
         run.runtime_seconds = Decimal(f"{elapsed_sec:.3f}")
         run.objective_value = _decimal_4(result.objective_value)
         run.lower_bound = _decimal_4(result.best_objective_bound)
@@ -322,7 +358,8 @@ def execute_optimization_run(
                 )
             )
             next_version = int(current_max or 0) + 1
-            base_obj_cfg = dict(params.get("objective_config") or {})
+            base_obj_cfg = {**dict(params.get("objective_config") or {}),
+                            "solution": solution_metadata}
             draft_plan = ProductionPlan(
                 site_id=run.site_id,
                 plan_name=plan_name,

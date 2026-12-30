@@ -27,7 +27,7 @@ class OptimizationRunCreateRequest(BaseModel):
     order_ids: list[uuid.UUID] | None = None
     max_time_seconds: float = Field(default=15.0, ge=1.0, le=300.0)
     include_downtime: bool = True
-    random_seed: int | None = Field(default=None, ge=0)
+    random_seed: int | None = Field(default=None, ge=0, le=2_147_483_647)
     objective_config: dict[str, Any] = Field(default_factory=dict)
     duration_source: Literal["standard_rates", "ml_if_available"] = "standard_rates"
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)

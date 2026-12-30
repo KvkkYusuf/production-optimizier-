@@ -14,8 +14,11 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-app}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB:-carpet}
+    command: ["postgres", "-c", "ssl=on", "-c", "ssl_cert_file=/etc/service-tls/server.crt", "-c", "ssl_key_file=/etc/service-tls/server.key", "-c", "ssl_min_protocol_version=TLSv1.2", "-c", "hba_file=/etc/postgresql/release/pg_hba.conf"]
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./certs/db:/etc/service-tls:ro
+      - ./postgres/pg_hba.conf:/etc/postgresql/release/pg_hba.conf:ro
     networks:
       - app_net
     healthcheck:
@@ -32,18 +35,35 @@ services:
       - no-new-privileges:true
     command:
       - redis-server
+      - /etc/redis/redis.conf
+      - --port
+      - "0"
+      - --tls-port
+      - "6379"
+      - --tls-cert-file
+      - /etc/service-tls/server.crt
+      - --tls-key-file
+      - /etc/service-tls/server.key
+      - --tls-ca-cert-file
+      - /etc/service-tls/ca.crt
+      - --tls-auth-clients
+      - "no"
       - --appendonly
       - "yes"
       - --maxmemory
       - 256mb
       - --maxmemory-policy
       - noeviction
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
     volumes:
       - redisdata:/data
+      - ./certs/redis:/etc/service-tls:ro
+      - ./secrets/redis.conf:/etc/redis/redis.conf:ro
     networks:
       - app_net
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD", "redis-cli", "--tls", "--cacert", "/etc/service-tls/ca.crt", "ping"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -60,7 +80,7 @@ services:
       APP_ENV: production
       COOKIE_SECURE: "true"
       DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_URL: ${REDIS_URL:?set authenticated rediss REDIS_URL}
       SESSION_CSRF_SECRET: ${SESSION_CSRF_SECRET:?set SESSION_CSRF_SECRET}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:?set ALLOWED_ORIGINS}
       DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
@@ -68,6 +88,8 @@ services:
       DB_POOL_TIMEOUT_SECONDS: ${DB_POOL_TIMEOUT_SECONDS:-15}
       DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-15000}
       DB_IDLE_TX_TIMEOUT_MS: ${DB_IDLE_TX_TIMEOUT_MS:-30000}
+    volumes:
+      - ./certs/ca:/etc/service-ca:ro
     depends_on:
       db:
         condition: service_healthy
@@ -95,7 +117,7 @@ services:
       APP_ENV: production
       COOKIE_SECURE: "true"
       DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_URL: ${REDIS_URL:?set authenticated rediss REDIS_URL}
       SESSION_CSRF_SECRET: ${SESSION_CSRF_SECRET:?set SESSION_CSRF_SECRET}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:?set ALLOWED_ORIGINS}
       DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
@@ -103,6 +125,8 @@ services:
       DB_POOL_TIMEOUT_SECONDS: ${DB_POOL_TIMEOUT_SECONDS:-15}
       DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-15000}
       DB_IDLE_TX_TIMEOUT_MS: ${DB_IDLE_TX_TIMEOUT_MS:-30000}
+    volumes:
+      - ./certs/ca:/etc/service-ca:ro
     depends_on:
       db:
         condition: service_healthy
@@ -123,7 +147,8 @@ services:
       - "80:80"
       - "443:443"
     volumes:
-      - ./certs:/etc/nginx/certs:ro
+      - ./certs/fullchain.pem:/etc/nginx/certs/fullchain.pem:ro
+      - ./certs/privkey.pem:/etc/nginx/certs/privkey.pem:ro
     depends_on:
       api:
         condition: service_healthy

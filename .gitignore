@@ -11,3 +11,7 @@ data/real/
 .mypy_cache/
 .ruff_cache/
 *.egg-info/
+
+# Deployment credentials and certificates (never commit).
+deploy/certs/
+deploy/secrets/

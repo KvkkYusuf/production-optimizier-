@@ -268,6 +268,8 @@ def run_demo_comparison(
         site_timezone=comparison.site_timezone,
         include_downtime=comparison.include_downtime,
         optimized_status=comparison.optimized_status,
+        solver_status=comparison.solver_status,
+        solution_source=comparison.solution_source,
         solve_time_seconds=round(comparison.solve_time_seconds, 3),
         constraints_applied=constraints_applied,
         warnings=_map_warnings(warnings),

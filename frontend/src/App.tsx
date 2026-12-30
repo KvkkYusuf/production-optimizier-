@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { fetchDemoComparison, fetchDemoReschedule } from "./api/client";
+import { fetchDemoComparison, fetchDemoReschedule, fetchRuntimeMode } from "./api/client";
 import type {
   DemoCompareResponse,
   DemoRescheduleResponse,
@@ -18,7 +18,9 @@ type PlanViewMode = "optimized" | "baseline" | "rescheduled";
 type WorkspaceMode = "demo" | "pilot";
 
 export function App() {
-  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("demo");
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("pilot");
+  const [runtimeReady, setRuntimeReady] = useState(false);
+  const [demoAvailable, setDemoAvailable] = useState(false);
   const [data, setData] = useState<DemoCompareResponse | null>(null);
   const [rescheduleData, setRescheduleData] = useState<DemoRescheduleResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -74,7 +76,17 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    void loadComparison(6);
+    let active = true;
+    void fetchRuntimeMode().then((runtime) => {
+      if (!active) return;
+      if (runtime.demo_enabled === true) {
+        setDemoAvailable(true);
+        setWorkspaceMode("demo");
+        void loadComparison(6);
+      }
+    }).catch(() => { /* Fail closed: do not submit an anonymous demo solve. */ })
+      .finally(() => { if (active) setRuntimeReady(true); });
+    return () => { active = false; };
   }, [loadComparison]);
 
   useEffect(() => {
@@ -83,6 +95,9 @@ export function App() {
         ? "Halı Üretim Planlama — Pilot Çalışma Alanı"
         : "Halı Üretim Planlama — Demo Gantt & Karşılaştırma";
   }, [workspaceMode]);
+
+  const solutionLabel = data?.solution_source === "edd_fallback" ? "EDD (Güvenli Alternatif)" :
+    data?.solution_source === "stage1_hybrid" ? "CP-SAT + EDD" : "CP-SAT";
 
   const activePlan = useMemo(() => {
     if (!data) {
@@ -117,6 +132,8 @@ export function App() {
     return activePlan.operations.find((op) => operationKey(op) === selectedOpKey) ?? null;
   }, [activePlan, selectedOpKey]);
 
+  if (!runtimeReady) return <main className="app-shell" role="status">Çalışma ortamı kontrol ediliyor...</main>;
+
   return (
     <div className="app-shell">
       <header className="app-header">
@@ -131,14 +148,14 @@ export function App() {
 
         <div className="header-controls">
           <div className="mode-switcher" role="group" aria-label="Çalışma modu">
-            <button
+            {demoAvailable && <button
               type="button"
               className={`btn-tab ${workspaceMode === "demo" ? "tab-active" : ""}`}
               onClick={() => setWorkspaceMode("demo")}
               aria-pressed={workspaceMode === "demo"}
             >
               Demo Modu
-            </button>
+            </button>}
             <button
               type="button"
               className={`btn-tab ${workspaceMode === "pilot" ? "tab-active" : ""}`}
@@ -213,6 +230,8 @@ export function App() {
             isDemoData={data.is_demo_data}
             dataDisclaimer={data.data_disclaimer}
             optimizedStatus={data.optimized_status}
+            solverStatus={data.solver_status}
+            solutionSource={data.solution_source}
             solveTimeSeconds={data.solve_time_seconds}
             siteTimezone={data.site_timezone}
           />
@@ -221,6 +240,7 @@ export function App() {
             baselineKpi={data.baseline_kpi}
             optimizedKpi={data.optimized_kpi}
             deltas={data.deltas}
+            solutionLabel={solutionLabel}
           />
 
           <section className="plan-switcher" aria-label="Gantt plan seçimi">
@@ -232,7 +252,7 @@ export function App() {
                 disabled={!data.optimized_plan}
                 aria-pressed={viewMode === "optimized"}
               >
-                CP-SAT (Önerilen Taslak)
+                {solutionLabel === "CP-SAT" ? "CP-SAT (Önerilen Taslak)" : solutionLabel}
               </button>
               <button
                 type="button"
@@ -286,6 +306,7 @@ export function App() {
           <OrderSummaryTable
             baselineSummaries={data.baseline_plan.order_summaries}
             optimizedSummaries={data.optimized_plan?.order_summaries ?? null}
+            solutionLabel={solutionLabel}
             siteTimezone={data.site_timezone}
           />
 

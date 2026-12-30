@@ -51,18 +51,6 @@ from carpet_planner.observability.metrics import (
 )
 from carpet_planner.worker.queue import OptimizationJobQueue
 
-_NO_STORE_PREFIXES = (
-    "/api/v1/auth/",
-    "/api/v1/me",
-    "/api/v1/audit-logs",
-    "/api/v1/ops/",
-    "/api/v1/execution/",
-    "/api/v1/inventory/",
-    "/api/v1/rescheduling/",
-    "/api/v1/integrations/",
-    "/api/v1/ml/",
-    "/api/v1/master-data/",
-)
 _HTTP_LOGGER = logging.getLogger("carpet_planner.http")
 
 
@@ -73,6 +61,7 @@ class HealthResponse(BaseModel):
     mode: Literal["demo", "pilot"]
     version: str
     data_disclaimer: str
+    demo_enabled: bool
 
 
 class ReadinessResponse(BaseModel):
@@ -96,6 +85,7 @@ def create_app(
 ) -> FastAPI:
     """Create and configure the FastAPI application instance."""
     resolved_settings = auth_settings if auth_settings is not None else AuthSettings.from_env()
+    demo_enabled = os.environ.get("APP_ENV", "development").strip().lower() != "production"
     resolved_limiter = rate_limiter if rate_limiter is not None else LoginRateLimiter()
     resolved_import_limiter = (
         import_rate_limiter if import_rate_limiter is not None else ScopedRateLimiter()
@@ -191,7 +181,7 @@ def create_app(
         response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
         if resolved_settings.cookie_secure:
             response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-        if request.url.path.startswith(_NO_STORE_PREFIXES):
+        if request.url.path.startswith("/api/") or request.url.path.startswith("/health"):
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -210,7 +200,7 @@ def create_app(
 
     @application.get("/health", response_model=HealthResponse)
     def health() -> HealthResponse:
-        is_pilot = application.state.session_factory is not None or bool(
+        is_pilot = not demo_enabled or application.state.session_factory is not None or bool(
             os.environ.get("DATABASE_URL", "").strip()
         )
         if is_pilot:
@@ -218,6 +208,7 @@ def create_app(
                 status="ok",
                 mode="pilot",
                 version=__version__,
+                demo_enabled=demo_enabled,
                 data_disclaimer=(
                     "Pilot ortamı — doğrulanmamış sentetik veriler üretim kararı için kullanılmaz"
                 ),
@@ -227,6 +218,7 @@ def create_app(
             mode="demo",
             version=__version__,
             data_disclaimer="Demo verisi — gerçek fabrika verisi değildir",
+            demo_enabled=demo_enabled,
         )
 
     @application.get("/health/ready", response_model=ReadinessResponse)
@@ -234,6 +226,10 @@ def create_app(
         factory = cast(sessionmaker[Session] | None, application.state.session_factory)
         has_env_db = bool(os.environ.get("DATABASE_URL", "").strip())
         if factory is None and not has_env_db:
+            if not demo_enabled:
+                return JSONResponse(status_code=503, content=ReadinessResponse(
+                    status="degraded", mode="pilot", database="not_configured", version=__version__
+                ).model_dump())
             return ReadinessResponse(
                 status="demo_only",
                 mode="demo",
@@ -263,27 +259,31 @@ def create_app(
             version=__version__,
         )
 
-    @application.get("/api/v1/demo/dataset", response_model=DemoDatasetSummaryResponse)
     def demo_dataset() -> DemoDatasetSummaryResponse:
         try:
             return get_demo_dataset_summary()
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    @application.post("/api/v1/demo/compare", response_model=DemoCompareResponse)
     def demo_compare(request: DemoCompareRequest) -> DemoCompareResponse:
         try:
             return run_demo_comparison(request)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    @application.post("/api/v1/demo/reschedule", response_model=DemoRescheduleResponse)
     def demo_reschedule(request: DemoRescheduleRequest) -> DemoRescheduleResponse:
         try:
             return run_demo_reschedule(request)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    if demo_enabled:
+        application.add_api_route("/api/v1/demo/dataset", demo_dataset, methods=["GET"],
+                                  response_model=DemoDatasetSummaryResponse)
+        application.add_api_route("/api/v1/demo/compare", demo_compare, methods=["POST"],
+                                  response_model=DemoCompareResponse)
+        application.add_api_route("/api/v1/demo/reschedule", demo_reschedule, methods=["POST"],
+                                  response_model=DemoRescheduleResponse)
     return application
 
 

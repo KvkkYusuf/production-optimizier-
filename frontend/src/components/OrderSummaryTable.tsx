@@ -5,6 +5,7 @@ import { formatDurationMinutes, formatSiteDateTime } from "../utils/formatters";
 interface OrderSummaryTableProps {
   baselineSummaries: OrderSummaryDto[];
   optimizedSummaries: OrderSummaryDto[] | null;
+  solutionLabel?: string;
   siteTimezone: string;
 }
 
@@ -13,6 +14,7 @@ const PAGE_SIZE = 10;
 export function OrderSummaryTable({
   baselineSummaries,
   optimizedSummaries,
+  solutionLabel = "CP-SAT",
   siteTimezone,
 }: OrderSummaryTableProps) {
   const [page, setPage] = useState<number>(0);
@@ -64,8 +66,8 @@ export function OrderSummaryTable({
               <th>Teslim ({siteTimezone})</th>
               <th>EDD Bitiş</th>
               <th>EDD Gecikme</th>
-              <th>CP-SAT Bitiş</th>
-              <th>CP-SAT Gecikme</th>
+              <th>{solutionLabel} Bitiş</th>
+              <th>{solutionLabel} Gecikme</th>
             </tr>
           </thead>
           <tbody>

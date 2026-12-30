@@ -117,3 +117,8 @@ def test_synthetic_pilot_edd_and_cpsat_comparison_passes_verification() -> None:
     assert comparison.optimized_status in {"OPTIMAL", "FEASIBLE"}
     assert comparison.optimized_plan is not None
     assert len(comparison.optimized_plan.operations) == 90
+    assert comparison.weighted_lateness is not None
+    assert comparison.weighted_lateness.delta <= 0
+    if comparison.solution_source == "edd_fallback":
+        assert comparison.optimized_plan.algorithm == "EDD"
+        assert comparison.optimized_status == "FEASIBLE"

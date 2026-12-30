@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import uuid
 from collections.abc import Generator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
+from time import monotonic, sleep
 
 import pytest
 from alembic.config import Config
@@ -44,7 +47,11 @@ from carpet_planner.db.models import (
     UserSite,
 )
 from carpet_planner.worker.optimization_worker import execute_optimization_run
-from carpet_planner.worker.queue import OptimizationJobQueue, RecordingOptimizationQueue
+from carpet_planner.worker.queue import (
+    DramatiqOptimizationQueue,
+    OptimizationJobQueue,
+    RecordingOptimizationQueue,
+)
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 ALEMBIC_INI = BACKEND_DIR / "alembic.ini"
@@ -821,3 +828,79 @@ def test_optimization_idempotency_and_worker_retry_recovery_pg(
             )
         )
         assert len(plans) == 1
+
+
+def test_worker_rejects_changed_input_snapshot(pg_factory: sessionmaker[Session], world: OptWorld) -> None:
+    with _client(pg_factory) as client:
+        csrf = _login(client, "planner@a.example")
+        response = client.post("/api/v1/optimization-runs", headers={"X-CSRF-Token": csrf}, json={
+            "site_id": str(world.site_a1_id), "plan_name": "Snapshot Guard",
+            "horizon_start": "2026-12-14T05:00:00Z", "horizon_end": "2026-12-19T05:00:00Z",
+            "order_ids": [str(world.ord_a1_id)], "random_seed": 42,
+        })
+        assert response.status_code == 202, response.text
+        body = response.json()
+        run_id = uuid.UUID(body["id"])
+        assert "solver_inputs" not in body["input_snapshot"]
+        assert len(body["input_snapshot"]["solver_input_sha256"]) == 64
+    with pg_factory() as db:
+        order = db.get(OrderRow, world.ord_a1_id)
+        assert order is not None
+        order.priority = 2 if order.priority != 2 else 3
+        db.commit()
+    assert execute_optimization_run(pg_factory, run_id) == "failed"
+    with pg_factory() as db:
+        run = db.get(OptimizationRun, run_id)
+        assert run is not None and run.plan_id is None
+        assert run.infeasibility_report is not None
+        assert run.infeasibility_report["code"] == "STALE_INPUT_SNAPSHOT"
+        assert run.input_snapshot["solver_inputs"]
+        assert run.random_seed == 42
+
+
+def test_real_redis_and_separate_worker_to_draft(pg_factory: sessionmaker[Session], world: OptWorld) -> None:
+    redis_url = os.environ.get("TEST_REDIS_URL", "").strip()
+    if not redis_url:
+        pytest.skip("TEST_REDIS_URL is not set; skipping real broker worker test")
+    db_url = _require_test_db_url()
+    queue = DramatiqOptimizationQueue(redis_url=redis_url)
+    env = {**os.environ, "DATABASE_URL": db_url, "REDIS_URL": redis_url, "APP_ENV": "development"}
+    process = subprocess.Popen(
+        [sys.executable, "-m", "dramatiq", "carpet_planner.worker.dramatiq_app", "--processes", "1", "--threads", "1"],
+        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        with _client(pg_factory, queue=queue) as client:
+            csrf = _login(client, "planner@a.example")
+            enqueue = client.post("/api/v1/optimization-runs", headers={"X-CSRF-Token": csrf}, json={
+                "site_id": str(world.site_a1_id), "plan_name": "Real Redis Worker",
+                "horizon_start": "2026-12-14T05:00:00Z", "horizon_end": "2026-12-19T05:00:00Z",
+                "order_ids": [str(world.ord_a1_id), str(world.ord_a2_id)], "random_seed": 101,
+                "max_time_seconds": 5.0,
+            })
+            assert enqueue.status_code == 202, enqueue.text
+            run_id = enqueue.json()["id"]
+            deadline = monotonic() + 45
+            while monotonic() < deadline:
+                assert process.poll() is None, "Dramatiq worker exited early"
+                response = client.get(f"/api/v1/optimization-runs/{run_id}")
+                assert response.status_code == 200
+                result = response.json()
+                if result["status"] not in {"queued", "running"}:
+                    break
+                sleep(0.4)
+            else:
+                pytest.fail("Redis-backed run did not finish within 45 seconds")
+            assert result["status"] in {"optimal", "feasible"}, result.get("infeasibility_report")
+            assert result["parameters"]["solver_config"]["random_seed"] == 101
+            assert result["plan_id"] is not None
+            plan = client.get(f"/api/v1/plans/{result['plan_id']}")
+            assert plan.status_code == 200
+            assert plan.json()["status"] == "draft"
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)

@@ -135,6 +135,8 @@ export interface DemoCompareResponse {
   site_timezone: string;
   include_downtime: boolean;
   optimized_status: string;
+  solver_status?: string | null;
+  solution_source?: string;
   solve_time_seconds: number;
   constraints_applied: string[];
   warnings: ValidationIssueDto[];
