@@ -6,7 +6,7 @@ import uuid
 from datetime import date
 from typing import Annotated, NoReturn
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
 
 from carpet_planner.api.auth_deps import CsrfProtectedPrincipal, CurrentPrincipal, DbSession
@@ -775,16 +775,22 @@ def delete_product_operation_route(
 @router.get("/sites/{site_id}/orders-overview", response_model=list[OrderOverviewResponse])
 def get_orders_overview_route(
     site_id: uuid.UUID,
+    response: Response,
     principal: CurrentPrincipal,
     db: DbSession,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0, le=10_000_000)] = 0,
 ) -> list[OrderOverviewResponse]:
     try:
-        views = get_site_orders_overview(db, principal, site_id=site_id)
+        views = get_site_orders_overview(db, principal, site_id=site_id, limit=limit + 1, offset=offset)
     except AuthorizationError as exc:
         _raise_md_authz_error(db, principal, exc, entity_type="order", target_site_id=site_id)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail="Resource not found") from exc
 
+    if len(views) > limit:
+        response.headers["X-Next-Offset"] = str(offset + limit)
+    views = views[:limit]
     return [
         OrderOverviewResponse(
             id=o.order.id,

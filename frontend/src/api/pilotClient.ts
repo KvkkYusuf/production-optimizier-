@@ -323,26 +323,41 @@ export async function fetchSites(baseUrl = ""): Promise<SiteDto[]> {
   return parsePilotJsonOrThrow<SiteDto[]>(response);
 }
 
-export async function fetchPlans(siteId: string, baseUrl = ""): Promise<PlanDto[]> {
-  const query = encodeURIComponent(siteId);
-  const response = await fetch(`${baseUrl}/api/v1/plans?site_id=${query}`, {
-    method: "GET",
-    credentials: "include",
-    headers: { Accept: "application/json" },
+export interface ListPage<T> {
+  items: T[];
+  nextOffset: number | null;
+}
+
+async function fetchListPage<T>(url: string, offset: number): Promise<ListPage<T>> {
+  const separator = url.includes("?") ? "&" : "?";
+  const response = await fetch(offset > 0 ? `${url}${separator}offset=${offset}` : url, {
+    method: "GET", credentials: "include", headers: { Accept: "application/json" },
   });
-  return parsePilotJsonOrThrow<PlanDto[]>(response);
+  const items = await parsePilotJsonOrThrow<T[]>(response);
+  const rawNext = response.headers.get("X-Next-Offset");
+  const next = rawNext === null ? null : Number(rawNext);
+  if (next !== null && (!Number.isSafeInteger(next) || next <= offset)) {
+    throw new Error("Geçersiz sayfalama yanıtı.");
+  }
+  return { items, nextOffset: next };
+}
+
+export async function fetchPlans(siteId: string, baseUrl = "", offset = 0): Promise<ListPage<PlanDto>> {
+  return fetchListPage<PlanDto>(`${baseUrl}/api/v1/plans?site_id=${encodeURIComponent(siteId)}`, offset);
+}
+
+export async function fetchActivePlan(siteId: string, baseUrl = ""): Promise<PlanDto | null> {
+  const response = await fetch(`${baseUrl}/api/v1/plans/active?site_id=${encodeURIComponent(siteId)}`, {
+    credentials: "include", headers: { Accept: "application/json" },
+  });
+  if (response.status === 404) return null;
+  return parsePilotJsonOrThrow<PlanDto>(response);
 }
 
 export async function fetchPlanAssignments(
-  planId: string,
-  baseUrl = "",
-): Promise<PlanAssignmentDto[]> {
-  const response = await fetch(`${baseUrl}/api/v1/plans/${encodeURIComponent(planId)}/assignments`, {
-    method: "GET",
-    credentials: "include",
-    headers: { Accept: "application/json" },
-  });
-  return parsePilotJsonOrThrow<PlanAssignmentDto[]>(response);
+  planId: string, baseUrl = "", offset = 0,
+): Promise<ListPage<PlanAssignmentDto>> {
+  return fetchListPage<PlanAssignmentDto>(`${baseUrl}/api/v1/plans/${encodeURIComponent(planId)}/assignments`, offset);
 }
 
 export async function approvePlan(
@@ -419,6 +434,7 @@ export async function enqueueOptimizationRun(
   payload: OptimizationRunCreateDto,
   csrfToken: string,
   baseUrl = "",
+  idempotencyKey?: string,
 ): Promise<OptimizationRunDto> {
   const response = await fetch(`${baseUrl}/api/v1/optimization-runs`, {
     method: "POST",
@@ -426,6 +442,7 @@ export async function enqueueOptimizationRun(
     headers: {
       "Content-Type": "application/json",
       "X-CSRF-Token": csrfToken,
+      ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
       Accept: "application/json",
     },
     body: JSON.stringify(payload),
@@ -1024,18 +1041,20 @@ export interface DynamicRescheduleDto {
 }
 
 export async function fetchSiteMachines(
-  siteId: string,
-  baseUrl = "",
+  siteId: string, baseUrl = "",
 ): Promise<SiteMachineDto[]> {
-  const response = await fetch(
-    `${baseUrl}/api/v1/machines?site_id=${encodeURIComponent(siteId)}`,
-    {
-      method: "GET",
-      credentials: "include",
-      headers: { Accept: "application/json" },
-    },
-  );
-  return parsePilotJsonOrThrow<SiteMachineDto[]>(response);
+  const url = `${baseUrl}/api/v1/machines?site_id=${encodeURIComponent(siteId)}`;
+  const result: SiteMachineDto[] = [];
+  let offset: number | null = 0;
+  // All machines are needed for capability/shift selection. Read bounded server
+  // pages; fail explicitly instead of silently losing options on an oversized site.
+  for (let page = 0; offset !== null && page < 100; page++) {
+    const response: ListPage<SiteMachineDto> = await fetchListPage<SiteMachineDto>(url, offset);
+    result.push(...response.items);
+    offset = response.nextOffset;
+  }
+  if (offset !== null) throw new Error("Makine listesi teknik sayfa sınırını aşıyor.");
+  return result;
 }
 
 export async function fetchSiteCalendarEvents(
@@ -1184,14 +1203,10 @@ export async function triggerDynamicReschedule(
   return parsePilotJsonOrThrow<DynamicRescheduleDto>(response);
 }
 
-export async function fetchOrders(siteId: string, baseUrl = ""): Promise<OrderDto[]> {
-  const query = encodeURIComponent(siteId);
-  const response = await fetch(`${baseUrl}/api/v1/orders?site_id=${query}`, {
-    method: "GET",
-    credentials: "include",
-    headers: { Accept: "application/json" },
-  });
-  return parsePilotJsonOrThrow<OrderDto[]>(response);
+export async function fetchOrders(
+  siteId: string, baseUrl = "", offset = 0,
+): Promise<ListPage<OrderDto>> {
+  return fetchListPage<OrderDto>(`${baseUrl}/api/v1/orders?site_id=${encodeURIComponent(siteId)}&schedulable=true`, offset);
 }
 
 export async function fetchPlanSchedule(
@@ -2586,16 +2601,9 @@ export async function createOrderLine(
 }
 
 export async function fetchSiteOrdersOverview(
-  siteId: string,
-  baseUrl = "",
-): Promise<OrderOverviewDto[]> {
-  const response = await fetch(
-    `${baseUrl}/api/v1/master-data/sites/${encodeURIComponent(siteId)}/orders-overview`,
-    {
-      method: "GET",
-      credentials: "include",
-      headers: { Accept: "application/json" },
-    },
+  siteId: string, baseUrl = "", offset = 0,
+): Promise<ListPage<OrderOverviewDto>> {
+  return fetchListPage<OrderOverviewDto>(
+    `${baseUrl}/api/v1/master-data/sites/${encodeURIComponent(siteId)}/orders-overview`, offset,
   );
-  return parsePilotJsonOrThrow<OrderOverviewDto[]>(response);
 }

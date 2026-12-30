@@ -70,6 +70,8 @@ export function PilotMasterDataPanel({
   const [machineShifts, setMachineShifts] = useState<MachineShiftDto[]>([]);
   const [holidays, setHolidays] = useState<HolidayDto[]>([]);
   const [orders, setOrders] = useState<OrderOverviewDto[]>([]);
+  const [orderOffset, setOrderOffset] = useState(0);
+  const [nextOrderOffset, setNextOrderOffset] = useState<number | null>(null);
   const [selectedRoutingProductId, setSelectedRoutingProductId] = useState<string>("");
   const [productRoutings, setProductRoutings] = useState<ProductOperationDto[]>([]);
 
@@ -158,10 +160,11 @@ export function PilotMasterDataPanel({
         }
       }
       if (canReadOrders) {
-        const ordList = await fetchSiteOrdersOverview(siteId, baseUrl);
-        setOrders(ordList);
-        if (!lineOrderId && ordList[0]) {
-          setLineOrderId(ordList[0].id);
+        const page = await fetchSiteOrdersOverview(siteId, baseUrl, orderOffset);
+        setOrders(page.items);
+        setNextOrderOffset(page.nextOffset);
+        if ((!lineOrderId || !page.items.some((o) => o.id === lineOrderId)) && page.items[0]) {
+          setLineOrderId(page.items[0].id);
         }
       }
     } catch (err) {
@@ -175,6 +178,7 @@ export function PilotMasterDataPanel({
     canReadOrders,
     capMachineId,
     lineOrderId,
+    orderOffset,
     lineProductId,
     msMachineId,
     msShiftId,
@@ -994,6 +998,13 @@ export function PilotMasterDataPanel({
       {section === "orders" && (
         <div className="pilot-section-divider">
           <h4>Siparişler, Kalemler, Uyumlu Makineler ve Değişiklik Geçmişi</h4>
+          <div className="pilot-inline-form">
+            <button type="button" className="btn-secondary" disabled={loading || orderOffset === 0}
+              onClick={() => setOrderOffset(Math.max(0, orderOffset - 50))}>Önceki siparişler</button>
+            <span>{orderOffset + 1}–{orderOffset + orders.length}</span>
+            <button type="button" className="btn-secondary" disabled={loading || nextOrderOffset === null}
+              onClick={() => nextOrderOffset !== null && setOrderOffset(nextOrderOffset)}>Sonraki siparişler</button>
+          </div>
           {canWriteOrders && (
             <>
               <form onSubmit={(e) => void handleCreateOrder(e)} className="pilot-inline-form">

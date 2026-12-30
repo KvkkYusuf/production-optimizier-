@@ -1,15 +1,15 @@
 # Durum (en fazla 30 satır)
 - Aktif kart: S5.1 / Faz 1 Keşif & Pilot Saha Hazırlığı; yazılı pilot anlaşması, S5.2 doğrulanmış saha verisi, S5.3 canlı öneri modu kabulü bekleniyor.
-- Son teknik çalışma (30.12.2026): R1 RC1 — `b7e3738` tabanlı yerel geliştirme dalı; çözücü kalite koruması, seed/snapshot, API demo izolasyonu, TLS ve bağımlılık sabitleme.
-- R1 kanıtları ve kalan yayın kapıları: `docs/release/R1_ACCEPTANCE.md`.
-- CP-SAT araması başarısız/gerileyen aday üretirse doğrulanmış EDD alternatifi gerçek kaynak etiketiyle sunulur; varsayılan amaçta ağırlıklı gecikme/hazırlık kötüleşmez. Taslak insan onayı gerektirir.
-- İşçi: gerçek Redis broker ve bağımsız Dramatiq worker ile taslak üretimi; değişen snapshot güvenli red. Üretim bağlantılarında DB SSL verify-full ve authenticated rediss.
-- Temiz Python 3.12 / pytest 9.0.3, PostgreSQL 17.12 + Redis 6.2.14: **174 passed, 0 failed, 0 skipped** (3 deprecation uyarısı); Alembic upgrade/downgrade/upgrade başarılı; Ruff/Mypy temiz.
-- Node 24 frontend: npm ci, typecheck, **21 passed / 3 dosya**, build başarılı; npm audit 0 ve pip-audit 51 sabit paket / 0 bilinen açık.
-- Yerel Chromium: üretim bundle/gerçek API ile demo, Gantt seçimi, arıza, mobil ana kontrolleri ve üretim modunda demo izolasyonu başarılı.
-- PostgreSQL TLS: canlı loopback verify-full kabulü; düz metin, yanlış hostname ve yanlış parola red.
-- HTTP demo 4/4; sentetik 100 okuma/10 eşzamanlı p95 295,766 ms / 0 hata, PG 30 prob p95 4,048 ms; 30 sipariş 6,095 s, stage1_hybrid ve ham UNKNOWN. Standart yazma ölçülmedi.
-- Önceki tamamlananlar: Faz 2–10 yazılımsal kapanışları (CRUD, planlama, gerçekleşen üretim, ML, salt okunur entegrasyonlar ve pilot hazırlık).
-- Önceki backup/restore kanıtı: `0004_pilot_feedback_baselines`, 35 tablo, 100826 B, 7.11 s; bu sürümde tekrar edilmedi.
-- Açık: Docker/Compose imajı ve Redis 7 TLS gerçek yığını, ayrı DB rolleri, backup/restore tekrarı, temsili 10k/100k SLO/çok süreçli rate limit ve pilot geri bildirim/UAT.
-- Gerçek fabrika verisi: yok; PLC/OT yazma yok. Canlı yayın ve uzak repo aktarımı yapılmadı.
+- 30.12.2026: `main` tabanı `b7e3738`; R1 RC1 uzak `feat/r1-release-hardening` dalında `62ea789`; Actions 52700928666 backend/frontend/imaj build tamamı başarılı.
+- R2: atomik worker fence/claim, site-sınırlı stale redrive, idempotent broker hata dönüşü, ortak Redis rate limit/fail-closed, DB/Redis readiness, en az ayrıcalıklı migration/API/worker rolleri; backup hedefi var ise güvenli red.
+- R2 kanıtları: `docs/release/R2_ACCEPTANCE.md`; izole production-like CI Compose TLS/restart/backup tatbikatı eklendi; yeni CI sonucu izlenecek.
+- R3: sınırlandırılmış kararlı sayfalar, 0005 index migration, Gantt satır/zaman pencereleri, istemci eski istek koruması ve açıklayıcı solver input bütçeleri; `docs/release/R3_ACCEPTANCE.md`.
+- Yerel Python 3.12.16/PG 17.12/Redis 6.2.14: full 179 passed/0 failed/0 skipped, 3 deprecation uyarısı; son küçük değişikliklere focused tekrar; 0001–0005 upgrade/downgrade/upgrade başarılı.
+- Ayrı roller gerçek PG ile doğrulandı: migration, seed, API login/enqueue, worker draft, manager approve/activate, kısıtlı DDL/audit/worker yazma.
+- Frontend: Node 24, typecheck, 21/21 test, build; önceden temiz paket taramaları (RC1).
+- R3 sentetik 10k, 10 kullanıcı, 4 API süreç: server read/write p95 220,46/69,36 ms, E2E 360,11/122,94 ms, submit 356,43 ms, 0 hata — geçti.
+- R3 sentetik 100k, 50 kullanıcı, 4 API süreç: server read/write p95 1398,24/929,35 ms, E2E 1730,44/1187,52 ms, submit 253,47 ms, 0 hata — SLO geçmedi; 500/700 ms hedefleri açık.
+- R1: CP-SAT kaynak/kalite koruması, EDD doğrulanmış fallback, immutable snapshot ve human approval; demo üretimde kapalı.
+- Önceki fazlar: Faz 2–10 yazılımsal kapanışları CRUD, planlama, gerçekleşen üretim, ML ve salt okunur entegrasyonlar.
+- Kalan: isolated CI Compose TLS/backup kanıtı, image scan, 100k SLO, browser Vitals/stres, birleşik çok süreçli metrikler, saha güvenliği, pilot UAT ve gerçek veri onayı.
+- Gerçek fabrika verisi yok; PLC/OT yazma yok. main birleştirme ve deployment yapılmadı; yalnız geliştirme dalı.

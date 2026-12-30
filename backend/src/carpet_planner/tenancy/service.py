@@ -56,6 +56,8 @@ def list_machines(
     principal: Principal,
     *,
     site_id: uuid.UUID | None = None,
+    limit: int = 100,
+    offset: int = 0,
 ) -> list[Machine]:
     """List machines scoped to the principal's company and authorized sites."""
     authorize(
@@ -72,7 +74,7 @@ def list_machines(
         stmt = stmt.where(Machine.site_id == site_id)
     else:
         stmt = stmt.where(Machine.site_id.in_(principal.allowed_site_ids))
-    return list(db.scalars(stmt.order_by(Machine.code)))
+    return list(db.scalars(stmt.order_by(Machine.code, Machine.id).offset(offset).limit(limit)))
 
 
 def get_machine(
@@ -211,6 +213,9 @@ def list_orders(
     principal: Principal,
     *,
     site_id: uuid.UUID | None = None,
+    limit: int = 100,
+    offset: int = 0,
+    schedulable: bool = False,
 ) -> list[OrderRow]:
     """List orders scoped to the principal's company and authorized sites."""
     authorize(
@@ -227,7 +232,10 @@ def list_orders(
         stmt = stmt.where(OrderRow.site_id == site_id)
     else:
         stmt = stmt.where(OrderRow.site_id.in_(principal.allowed_site_ids))
-    return list(db.scalars(stmt.order_by(OrderRow.requested_due_at, OrderRow.order_no)))
+    if schedulable:
+        stmt = stmt.where(OrderRow.status.in_(("open", "in_progress")))
+    return list(db.scalars(stmt.order_by(OrderRow.requested_due_at, OrderRow.order_no, OrderRow.id)
+                           .offset(offset).limit(limit)))
 
 
 def get_order(

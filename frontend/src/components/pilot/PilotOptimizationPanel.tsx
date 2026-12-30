@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
   cancelOptimizationRun,
   enqueueOptimizationRun,
@@ -43,6 +43,8 @@ export function PilotOptimizationPanel({
   const [objectiveMode, setObjectiveMode] = useState<ObjectiveMode>("tardiness_first");
   const [orderScope, setOrderScope] = useState<OrderScope>("all");
   const [orders, setOrders] = useState<OrderDto[]>([]);
+  const [orderOffset, setOrderOffset] = useState(0);
+  const [nextOrderOffset, setNextOrderOffset] = useState<number | null>(null);
   const [loadingOrders, setLoadingOrders] = useState<boolean>(false);
   const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
   const [includeDowntime, setIncludeDowntime] = useState<boolean>(true);
@@ -56,10 +58,13 @@ export function PilotOptimizationPanel({
   const [issues, setIssues] = useState<Array<Record<string, unknown>>>([]);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
+  const retryKey = useRef<{ fingerprint: string; key: string } | null>(null);
   const canCreate = permissions.includes("plans:create");
 
   useEffect(() => {
     setOrders([]);
+    setOrderOffset(0);
+    setNextOrderOffset(null);
     setSelectedOrderIds([]);
     setOrderScope("all");
     setDurationSource("standard_rates");
@@ -84,23 +89,26 @@ export function PilotOptimizationPanel({
     }
   };
 
-  const handleOrderScopeChange = async (nextScope: OrderScope) => {
-    setOrderScope(nextScope);
-    if (nextScope !== "selected" || orders.length > 0) {
-      return;
-    }
+  const loadOrderPage = async (offset: number, initialize = false) => {
     setLoadingOrders(true);
     setErrorMsg(null);
     try {
-      const loaded = await fetchOrders(siteId, baseUrl);
-      const schedulable = loaded.filter((o) => o.status === "open" || o.status === "in_progress");
+      const loaded = await fetchOrders(siteId, baseUrl, offset);
+      const schedulable = loaded.items.filter((o) => o.status === "open" || o.status === "in_progress");
       setOrders(schedulable);
-      setSelectedOrderIds(schedulable.map((o) => o.id));
+      setOrderOffset(offset);
+      setNextOrderOffset(loaded.nextOffset);
+      if (initialize) setSelectedOrderIds(schedulable.map((o) => o.id));
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Sipariş listesi alınamadı.");
     } finally {
       setLoadingOrders(false);
     }
+  };
+
+  const handleOrderScopeChange = async (nextScope: OrderScope) => {
+    setOrderScope(nextScope);
+    if (nextScope === "selected" && orders.length === 0) await loadOrderPage(0, true);
   };
 
   const toggleOrderSelection = (orderId: string) => {
@@ -120,8 +128,7 @@ export function PilotOptimizationPanel({
     setIssues([]);
     setStatusMsg(null);
     try {
-      const created = await enqueueOptimizationRun(
-        {
+      const payload = {
           site_id: siteId,
           plan_name: planName.trim(),
           horizon_start: horizonStart.trim(),
@@ -131,10 +138,13 @@ export function PilotOptimizationPanel({
           include_downtime: includeDowntime,
           objective_config: { objective_mode: objectiveMode },
           duration_source: durationSource,
-        },
-        csrfToken,
-        baseUrl,
-      );
+      };
+      const fingerprint = JSON.stringify(payload);
+      if (retryKey.current?.fingerprint !== fingerprint) {
+        retryKey.current = { fingerprint, key: globalThis.crypto.randomUUID() };
+      }
+      const created = await enqueueOptimizationRun(payload, csrfToken, baseUrl, retryKey.current.key);
+      retryKey.current = null;
       setStatusMsg(`Optimizasyon işi kuyruğa alındı (${created.id}).`);
       await onRunsChanged();
     } catch (err) {
@@ -283,6 +293,14 @@ export function PilotOptimizationPanel({
           {orderScope === "selected" && (
             <div className="pilot-order-scope">
               <strong>Sipariş Seçimi ({selectedOrderIds.length} seçili)</strong>
+              <p className="muted">Seçimler sayfalar arasında korunur. Tüm siparişler için kapsamı "Tümü" seçin.</p>
+              <div className="pilot-inline-form">
+                <button type="button" className="btn-secondary" disabled={loadingOrders || orderOffset === 0}
+                  onClick={() => void loadOrderPage(Math.max(0, orderOffset - 100))}>Önceki siparişler</button>
+                <span>{orderOffset + 1}–{orderOffset + orders.length}</span>
+                <button type="button" className="btn-secondary" disabled={loadingOrders || nextOrderOffset === null}
+                  onClick={() => nextOrderOffset !== null && void loadOrderPage(nextOrderOffset)}>Sonraki siparişler</button>
+              </div>
               {loadingOrders && <p className="muted">Siparişler yükleniyor...</p>}
               {!loadingOrders && orders.length === 0 && (
                 <p className="muted">Bu tesiste açık veya işlemde sipariş bulunamadı.</p>

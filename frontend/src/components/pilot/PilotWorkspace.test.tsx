@@ -192,6 +192,7 @@ describe("PilotWorkspace", () => {
   it("handles planner optimization 422 diagnostics, enqueue, cancel, import tab, and logout", async () => {
     let runs: OptimizationRunDto[] = [];
     let attempt = 0;
+    const idempotencyKeys: string[] = [];
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -238,6 +239,7 @@ describe("PilotWorkspace", () => {
       }
       if (url.endsWith("/api/v1/optimization-runs") && init?.method === "POST") {
         attempt += 1;
+        idempotencyKeys.push(new Headers(init.headers).get("Idempotency-Key") ?? "");
         if (attempt === 1) {
           return makeJsonResponse(
             {
@@ -302,6 +304,8 @@ describe("PilotWorkspace", () => {
       expect(screen.getByRole("button", { name: "İptal Et" })).toBeInTheDocument();
     });
 
+    expect(idempotencyKeys[0]).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(idempotencyKeys[1]).toBe(idempotencyKeys[0]);
     fireEvent.click(screen.getByRole("button", { name: "İptal Et" }));
     await waitFor(() => {
       expect(screen.getByText("cancelled")).toBeInTheDocument();
@@ -1344,7 +1348,7 @@ describe("PilotWorkspace", () => {
         plans = [restoredDraft, ...plans];
         return makeJsonResponse(restoredDraft, 201);
       }
-      if (url.endsWith(`/api/v1/orders?site_id=${encodeURIComponent(SITE_A1.id)}`)) {
+      if (url.includes(`/api/v1/orders?site_id=${encodeURIComponent(SITE_A1.id)}`)) {
         return makeJsonResponse(ordersPayload);
       }
       if (url.endsWith("/api/v1/optimization-runs") && init?.method === "POST") {

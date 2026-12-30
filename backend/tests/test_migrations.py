@@ -102,12 +102,14 @@ def test_alembic_offline_sql_generation_upgrade_and_downgrade(
     assert "CREATE TABLE reschedule_events" in up_sql
     assert "CREATE TABLE pilot_feedback_entries" in up_sql
     assert "CREATE TABLE pilot_kpi_baselines" in up_sql
+    assert "ix_orders_company_site_due_page" in up_sql
     assert "uq_active_ml_model" in up_sql
     assert "NULLS NOT DISTINCT" in up_sql
     assert "WHERE status = 'active'" in up_sql
 
-    command.downgrade(_alembic_config(), "0004_pilot_feedback_baselines:base", sql=True)
+    command.downgrade(_alembic_config(), "0005_paging_indexes:base", sql=True)
     down_sql = capsys.readouterr().out
+    assert "DROP INDEX ix_orders_company_site_due_page" in down_sql
     assert "DROP TABLE pilot_kpi_baselines" in down_sql
     assert "DROP TABLE pilot_feedback_entries" in down_sql
     assert "DROP TABLE reschedule_events" in down_sql

@@ -975,3 +975,25 @@ def test_broker_failure_idempotent_redelivery_pg(
         assert queue.enqueued_run_ids == [run_id]
         assert client.post("/api/v1/optimization-runs", headers=headers, json=payload).status_code == 202
         assert queue.enqueued_run_ids == [run_id]
+
+
+def test_technical_input_envelope_rejects_oversized_horizon_pg(
+    pg_factory: sessionmaker[Session], world: OptWorld,
+) -> None:
+    queue = RecordingOptimizationQueue()
+    with _client(pg_factory, queue=queue) as client:
+        csrf = _login(client, "planner@a.example")
+        response = client.post(
+            "/api/v1/optimization-runs",
+            headers={"X-CSRF-Token": csrf},
+            json={
+                "site_id": str(world.site_a1_id),
+                "plan_name": "Oversized horizon",
+                "horizon_start": "2026-12-14T05:00:00Z",
+                "horizon_end": "2027-05-01T05:00:00Z",
+                "order_ids": [str(world.ord_a1_id)],
+            },
+        )
+        assert response.status_code == 422
+        assert response.json()["issues"][0]["code"] == "PLANNING_INPUT_LIMIT"
+        assert not queue.enqueued_run_ids

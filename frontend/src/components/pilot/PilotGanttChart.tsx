@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useDeferredValue, useMemo, useState } from "react";
 import type { EnrichedPlanAssignmentDto, PlanScheduleDto } from "../../api/pilotClient";
 import {
   formatDurationMinutes,
@@ -13,6 +13,9 @@ export interface PilotGanttChartProps {
 }
 
 const MINUTES_PER_DAY = 1440;
+const WINDOW_MINUTES = 14 * MINUTES_PER_DAY;
+const MACHINE_PAGE = 20;
+const TABLE_PAGE = 100;
 
 function solverIcon(status: string | null): string {
   const normalized = (status ?? "UNKNOWN").toUpperCase();
@@ -30,6 +33,9 @@ export function PilotGanttChart({ schedule, siteTimezone }: PilotGanttChartProps
   const [machineFilter, setMachineFilter] = useState<string>("ALL");
   const [orderQuery, setOrderQuery] = useState<string>("");
   const [zoomPxPerHour, setZoomPxPerHour] = useState<number>(12);
+  const [windowPage, setWindowPage] = useState(0);
+  const [machinePage, setMachinePage] = useState(0);
+  const [tablePage, setTablePage] = useState(0);
   const [selectedAssignmentId, setSelectedAssignmentId] = useState<string | null>(
     schedule.assignments[0]?.id ?? null,
   );
@@ -58,7 +64,8 @@ export function PilotGanttChart({ schedule, siteTimezone }: PilotGanttChartProps
     return maxOffset;
   }, [horizonStartMs, horizonEndMs, schedule.assignments]);
 
-  const normalizedQuery = orderQuery.trim().toUpperCase();
+  const deferredQuery = useDeferredValue(orderQuery);
+  const normalizedQuery = deferredQuery.trim().toUpperCase();
 
   const filteredAssignments = useMemo(() => {
     return schedule.assignments.filter((a) => {
@@ -85,15 +92,27 @@ export function PilotGanttChart({ schedule, siteTimezone }: PilotGanttChartProps
     return schedule.machines.filter((m) => m.machine_id === machineFilter);
   }, [schedule.machines, machineFilter]);
 
+  const lastWindow = Math.max(0, Math.ceil(totalSpanMinutes / WINDOW_MINUTES) - 1);
+  const windowIndex = Math.min(lastWindow, windowPage);
+  const windowStart = windowIndex * WINDOW_MINUTES;
+  const windowEnd = Math.min(totalSpanMinutes, windowStart + WINDOW_MINUTES);
+  const machineIndex = Math.min(machinePage, Math.max(0, Math.ceil(visibleMachines.length / MACHINE_PAGE) - 1));
+  const renderedMachines = visibleMachines.slice(machineIndex * MACHINE_PAGE, (machineIndex + 1) * MACHINE_PAGE);
+  const tableIndex = Math.min(tablePage, Math.max(0, Math.ceil(filteredAssignments.length / TABLE_PAGE) - 1));
+  const renderedRows = filteredAssignments.slice(tableIndex * TABLE_PAGE, (tableIndex + 1) * TABLE_PAGE);
+
   const assignmentsByMachine = useMemo(() => {
     const map = new Map<string, EnrichedPlanAssignmentDto[]>();
+    const startMs = horizonStartMs + windowStart * 60_000;
+    const endMs = horizonStartMs + windowEnd * 60_000;
     for (const a of filteredAssignments) {
+      if (new Date(a.ends_at).getTime() <= startMs || new Date(a.starts_at).getTime() >= endMs) continue;
       const list = map.get(a.machine_id) ?? [];
       list.push(a);
       map.set(a.machine_id, list);
     }
     return map;
-  }, [filteredAssignments]);
+  }, [filteredAssignments, horizonStartMs, windowStart, windowEnd]);
 
   const selectedAssignment = useMemo(
     () =>
@@ -105,14 +124,14 @@ export function PilotGanttChart({ schedule, siteTimezone }: PilotGanttChartProps
 
   const dayTicks = useMemo(() => {
     const ticks: Array<{ minute: number; label: string }> = [];
-    for (let m = 0; m < totalSpanMinutes; m += MINUTES_PER_DAY) {
+    for (let m = windowStart; m < windowEnd; m += MINUTES_PER_DAY) {
       const tickIso = new Date(horizonStartMs + m * 60_000).toISOString();
-      ticks.push({ minute: m, label: formatSiteDayLabel(tickIso, siteTimezone) });
+      ticks.push({ minute: m - windowStart, label: formatSiteDayLabel(tickIso, siteTimezone) });
     }
     return ticks;
-  }, [horizonStartMs, totalSpanMinutes, siteTimezone]);
+  }, [horizonStartMs, windowStart, windowEnd, siteTimezone]);
 
-  const trackWidthPx = Math.max(480, Math.round((totalSpanMinutes / 60) * zoomPxPerHour));
+  const trackWidthPx = Math.max(480, Math.round(((windowEnd-windowStart) / 60) * zoomPxPerHour));
   const solverInfo = solverStatusInfo(schedule.plan.solver_status ?? "UNKNOWN");
   const mlSummary = schedule.ml_prediction_summary ?? null;
 
@@ -234,7 +253,7 @@ export function PilotGanttChart({ schedule, siteTimezone }: PilotGanttChartProps
           <select
             id="pilot-gantt-machine-filter"
             value={machineFilter}
-            onChange={(e) => setMachineFilter(e.target.value)}
+            onChange={(e) => { setMachineFilter(e.target.value); setMachinePage(0); setTablePage(0); }}
           >
             <option value="ALL">Tümü ({schedule.machines.length})</option>
             {schedule.machines.map((m) => (
@@ -252,7 +271,7 @@ export function PilotGanttChart({ schedule, siteTimezone }: PilotGanttChartProps
             type="text"
             placeholder="SIP-..., HALI-..."
             value={orderQuery}
-            onChange={(e) => setOrderQuery(e.target.value)}
+            onChange={(e) => { setOrderQuery(e.target.value); setTablePage(0); }}
           />
         </div>
 
@@ -289,6 +308,28 @@ export function PilotGanttChart({ schedule, siteTimezone }: PilotGanttChartProps
         </div>
       </div>
 
+      {viewMode === "gantt" ? (
+        <div className="pilot-inline-form" aria-label="Gantt zaman ve makine penceresi">
+          <button type="button" className="btn-secondary" disabled={windowIndex === 0}
+            onClick={() => setWindowPage(windowIndex - 1)}>Önceki 14 gün</button>
+          <span>{formatSiteDateTime(new Date(horizonStartMs + windowStart * 60_000).toISOString(), siteTimezone)} – {formatSiteDateTime(new Date(horizonStartMs + windowEnd * 60_000).toISOString(), siteTimezone)}</span>
+          <button type="button" className="btn-secondary" disabled={windowIndex >= lastWindow}
+            onClick={() => setWindowPage(windowIndex + 1)}>Sonraki 14 gün</button>
+          <button type="button" className="btn-secondary" disabled={machineIndex === 0}
+            onClick={() => setMachinePage(machineIndex - 1)}>Önceki makineler</button>
+          <span>Makine {machineIndex * MACHINE_PAGE + 1}–{Math.min((machineIndex + 1) * MACHINE_PAGE, visibleMachines.length)}</span>
+          <button type="button" className="btn-secondary" disabled={(machineIndex + 1) * MACHINE_PAGE >= visibleMachines.length}
+            onClick={() => setMachinePage(machineIndex + 1)}>Sonraki makineler</button>
+        </div>
+      ) : (
+        <div className="pilot-inline-form" aria-label="Atama tablo sayfaları">
+          <button type="button" className="btn-secondary" disabled={tableIndex === 0}
+            onClick={() => setTablePage(tableIndex - 1)}>Önceki atamalar</button>
+          <span>{tableIndex * TABLE_PAGE + 1}–{Math.min((tableIndex + 1) * TABLE_PAGE, filteredAssignments.length)} / {filteredAssignments.length}</span>
+          <button type="button" className="btn-secondary" disabled={(tableIndex + 1) * TABLE_PAGE >= filteredAssignments.length}
+            onClick={() => setTablePage(tableIndex + 1)}>Sonraki atamalar</button>
+        </div>
+      )}
       {schedule.assignments.length === 0 ? (
         <p className="muted">Bu plan için görüntülenecek operasyon ataması bulunmuyor.</p>
       ) : viewMode === "gantt" ? (
@@ -309,7 +350,7 @@ export function PilotGanttChart({ schedule, siteTimezone }: PilotGanttChartProps
               </div>
             </div>
 
-            {visibleMachines.map((machine) => {
+            {renderedMachines.map((machine) => {
               const rowOps = assignmentsByMachine.get(machine.machine_id) ?? [];
               return (
                 <div key={machine.machine_id} className="pilot-gantt-row">
@@ -325,8 +366,8 @@ export function PilotGanttChart({ schedule, siteTimezone }: PilotGanttChartProps
                       const startMin =
                         (new Date(op.starts_at).getTime() - horizonStartMs) / 60_000;
                       const endMin = (new Date(op.ends_at).getTime() - horizonStartMs) / 60_000;
-                      const leftPx = Math.max(0, (startMin / 60) * zoomPxPerHour);
-                      const widthPx = Math.max(28, ((endMin - startMin) / 60) * zoomPxPerHour);
+                      const leftPx = Math.max(0, ((startMin - windowStart) / 60) * zoomPxPerHour);
+                      const widthPx = Math.max(6, ((Math.min(endMin, windowEnd) - Math.max(startMin, windowStart)) / 60) * zoomPxPerHour);
                       const isSelected = selectedAssignment?.id === op.id;
                       const toneClass = op.is_late ? "gantt-bar-late" : "gantt-bar-ontime";
 
@@ -370,7 +411,7 @@ export function PilotGanttChart({ schedule, siteTimezone }: PilotGanttChartProps
               </tr>
             </thead>
             <tbody>
-              {filteredAssignments.map((op) => (
+              {renderedRows.map((op) => (
                 <tr
                   key={op.id}
                   className={selectedAssignment?.id === op.id ? "pilot-row-selected" : undefined}

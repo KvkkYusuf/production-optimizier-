@@ -133,7 +133,7 @@ def create_app(
         allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
         allow_headers=["Content-Type", "X-CSRF-Token", "X-Request-ID", "Idempotency-Key"],
-        expose_headers=["X-Next-Offset", "X-Idempotent-Replay", "Retry-After"],
+        expose_headers=["X-Next-Offset", "X-Idempotent-Replay", "Retry-After", "Server-Timing"],
     )
 
     @application.middleware("http")
@@ -195,6 +195,7 @@ def create_app(
         )
 
         response.headers["X-Request-ID"] = request_id
+        response.headers["Server-Timing"] = f"app;dur={duration_ms:.3f}"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"

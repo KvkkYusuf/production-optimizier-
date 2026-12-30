@@ -164,6 +164,8 @@ def list_plans(
     *,
     site_id: uuid.UUID | None = None,
     status: PlanStatus | None = None,
+    limit: int = 100,
+    offset: int = 0,
 ) -> list[ProductionPlan]:
     """List plans scoped to the caller's company and authorized sites."""
     authorize(
@@ -187,7 +189,7 @@ def list_plans(
     if status is not None:
         stmt = stmt.where(ProductionPlan.status == status.value)
 
-    stmt = stmt.order_by(ProductionPlan.created_at.desc(), ProductionPlan.version_no.desc())
+    stmt = stmt.order_by(ProductionPlan.created_at.desc(), ProductionPlan.version_no.desc(), ProductionPlan.id.desc()).offset(offset).limit(limit)
     return list(db.scalars(stmt))
 
 

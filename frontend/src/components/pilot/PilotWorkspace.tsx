@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  fetchActivePlan,
   fetchCurrentSession,
   fetchOptimizationRuns,
   fetchPlans,
@@ -50,13 +51,18 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
   const [sites, setSites] = useState<SiteDto[]>([]);
   const [selectedSiteId, setSelectedSiteId] = useState<string>("");
   const [plans, setPlans] = useState<PlanDto[]>([]);
+  const requestGeneration = useRef(0);
+  const [planPageCount, setPlanPageCount] = useState(0);
+  const [planOffset, setPlanOffset] = useState(0);
+  const [nextPlanOffset, setNextPlanOffset] = useState<number | null>(null);
   const [runs, setRuns] = useState<OptimizationRunDto[]>([]);
   const [activeTab, setActiveTab] = useState<PilotTab>("plans");
   const [focusedPlanId, setFocusedPlanId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const loadSiteResources = useCallback(
-    async (siteId: string) => {
+    async (siteId: string, offset = 0) => {
+      const generation = ++requestGeneration.current;
       if (!siteId) {
         setPlans([]);
         setRuns([]);
@@ -65,13 +71,19 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
       setErrorMsg(null);
       try {
         const [loadedPlans, loadedRuns] = await Promise.all([
-          fetchPlans(siteId, baseUrl),
+          fetchPlans(siteId, baseUrl, offset),
           fetchOptimizationRuns(siteId, baseUrl),
         ]);
-        setPlans(loadedPlans);
+        const active = !loadedPlans.items.some((plan) => plan.status === "active")
+          && (offset > 0 || loadedPlans.nextOffset !== null) ? await fetchActivePlan(siteId, baseUrl) : null;
+        if (generation !== requestGeneration.current) return;
+        setPlans(active ? [active, ...loadedPlans.items] : loadedPlans.items);
+        setPlanPageCount(loadedPlans.items.length);
+        setPlanOffset(offset);
+        setNextPlanOffset(loadedPlans.nextOffset);
         setRuns(loadedRuns);
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : "Tesis verileri yüklenemedi.");
+        if (generation === requestGeneration.current) setErrorMsg(err instanceof Error ? err.message : "Tesis verileri yüklenemedi.");
       }
     },
     [baseUrl],
@@ -132,6 +144,12 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
   };
 
   const handleSiteChange = (siteId: string) => {
+    setPlans([]);
+    setRuns([]);
+    setPlanOffset(0);
+    setNextPlanOffset(null);
+    setPlanPageCount(0);
+    setFocusedPlanId(null);
     setSelectedSiteId(siteId);
     void loadSiteResources(siteId);
   };
@@ -143,6 +161,7 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
     try {
       await logoutUser(session.csrfToken, baseUrl);
     } finally {
+      ++requestGeneration.current;
       setSession(null);
       setSites([]);
       setSelectedSiteId("");
@@ -305,7 +324,16 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
           </div>
 
           {activeTab === "plans" && (
+            <>
+            <div className="pilot-inline-form" aria-label="Plan sayfaları">
+              <button type="button" className="btn-secondary" disabled={planOffset === 0}
+                onClick={() => void loadSiteResources(selectedSite.id, Math.max(0, planOffset - 100))}>Önceki planlar</button>
+              <span>Planlar {planPageCount ? planOffset + 1 : 0}–{planOffset + planPageCount}{plans.length > planPageCount ? " (+ aktif plan)" : ""}</span>
+              <button type="button" className="btn-secondary" disabled={nextPlanOffset === null}
+                onClick={() => nextPlanOffset !== null && void loadSiteResources(selectedSite.id, nextPlanOffset)}>Sonraki planlar</button>
+            </div>
             <PilotPlanBoard
+              key={selectedSite.id}
               siteTimezone={selectedSite.timezone}
               plans={plans}
               permissions={session.user.permissions}
@@ -315,10 +343,12 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
               selectedPlanIdOverride={focusedPlanId}
               onClearPlanSelectionOverride={() => setFocusedPlanId(null)}
             />
+            </>
           )}
 
           {activeTab === "master_data" && (
             <PilotMasterDataPanel
+              key={selectedSite.id}
               siteId={selectedSite.id}
               siteTimezone={selectedSite.timezone}
               permissions={session.user.permissions}
@@ -329,6 +359,7 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
 
           {activeTab === "optimize" && (
             <PilotOptimizationPanel
+              key={selectedSite.id}
               siteId={selectedSite.id}
               siteTimezone={selectedSite.timezone}
               runs={runs}
@@ -345,6 +376,7 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
 
           {activeTab === "reschedule" && (
             <PilotReschedulePanel
+              key={selectedSite.id}
               siteId={selectedSite.id}
               siteTimezone={selectedSite.timezone}
               plans={plans}
@@ -361,6 +393,7 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
 
           {activeTab === "execution" && (
             <PilotExecutionPanel
+              key={selectedSite.id}
               siteId={selectedSite.id}
               siteTimezone={selectedSite.timezone}
               plans={plans}
@@ -372,6 +405,7 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
 
           {activeTab === "inventory" && (
             <PilotInventoryPanel
+              key={selectedSite.id}
               siteId={selectedSite.id}
               siteTimezone={selectedSite.timezone}
               permissions={session.user.permissions}
@@ -382,6 +416,7 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
 
           {activeTab === "ml" && (
             <PilotMlPanel
+              key={selectedSite.id}
               siteId={selectedSite.id}
               siteTimezone={selectedSite.timezone}
               permissions={session.user.permissions}
@@ -392,6 +427,7 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
 
           {activeTab === "integrations" && (
             <PilotIntegrationsPanel
+              key={selectedSite.id}
               siteId={selectedSite.id}
               siteTimezone={selectedSite.timezone}
               permissions={session.user.permissions}
@@ -402,6 +438,7 @@ export function PilotWorkspace({ baseUrl = "" }: PilotWorkspaceProps) {
 
           {activeTab === "ops" && (
             <PilotOpsPanel
+              key={selectedSite.id}
               siteId={selectedSite.id}
               siteTimezone={selectedSite.timezone}
               permissions={session.user.permissions}

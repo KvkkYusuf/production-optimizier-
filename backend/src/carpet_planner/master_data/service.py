@@ -9,7 +9,7 @@ from datetime import date, time
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -1217,6 +1217,8 @@ def get_site_orders_overview(
     principal: Principal,
     *,
     site_id: uuid.UUID,
+    limit: int = 50,
+    offset: int = 0,
 ) -> list[OrderOverviewView]:
     """Return site orders with line remaining qty, product routing, compatible machines, BOM, and history."""
     authorize(
@@ -1234,7 +1236,8 @@ def get_site_orders_overview(
                 OrderRow.company_id == principal.company_id,
                 OrderRow.site_id == site_id,
             )
-            .order_by(OrderRow.requested_due_at, OrderRow.order_no)
+            .order_by(OrderRow.requested_due_at, OrderRow.order_no, OrderRow.id)
+            .offset(offset).limit(limit)
         )
     )
     if not orders:
@@ -1294,17 +1297,20 @@ def get_site_orders_overview(
         .order_by(Machine.code)
     ).all()
 
-    history_rows = list(
-        db.scalars(
-            select(AuditLog)
-            .where(
-                AuditLog.company_id == principal.company_id,
-                AuditLog.entity_type == "order",
-                AuditLog.entity_id.in_(order_ids),
-            )
-            .order_by(AuditLog.created_at.desc())
-        )
+    ranked_history = (
+        select(AuditLog.id, func.row_number().over(
+            partition_by=AuditLog.entity_id,
+            order_by=(AuditLog.created_at.desc(), AuditLog.id.desc()),
+        ).label("position"))
+        .where(AuditLog.company_id == principal.company_id,
+               AuditLog.entity_type == "order", AuditLog.entity_id.in_(order_ids))
+        .subquery()
     )
+    history_rows = list(db.scalars(
+        select(AuditLog).join(ranked_history, ranked_history.c.id == AuditLog.id)
+        .where(ranked_history.c.position <= 20)
+        .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+    ))
     history_by_order: dict[uuid.UUID, list[AuditLog]] = defaultdict(list)
     for h in history_rows:
         if h.entity_id is not None and len(history_by_order[h.entity_id]) < 20:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, NoReturn
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
 
 from carpet_planner.api.auth_deps import (
@@ -133,15 +133,21 @@ def get_sites(
 
 @router.get("/machines", response_model=list[MachineResponse])
 def get_machines(
+    response: Response,
     principal: CurrentPrincipal,
     db: DbSession,
     site_id: uuid.UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
+    offset: Annotated[int, Query(ge=0, le=10_000_000)] = 0,
 ) -> list[MachineResponse]:
     """List machines scoped to the caller's company and authorized sites."""
     try:
-        machines = list_machines(db, principal, site_id=site_id)
+        machines = list_machines(db, principal, site_id=site_id, limit=limit + 1, offset=offset)
     except AuthorizationError as exc:
         _raise_authz_error(db, principal, exc, entity_type="machine", target_site_id=site_id)
+    if len(machines) > limit:
+        response.headers["X-Next-Offset"] = str(offset + limit)
+    machines = machines[:limit]
     return [_to_machine_response(m) for m in machines]
 
 
@@ -218,15 +224,22 @@ def patch_machine(
 
 @router.get("/orders", response_model=list[OrderResponse])
 def get_orders(
+    response: Response,
     principal: CurrentPrincipal,
     db: DbSession,
     site_id: uuid.UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
+    offset: Annotated[int, Query(ge=0, le=10_000_000)] = 0,
+    schedulable: bool = False,
 ) -> list[OrderResponse]:
     """List orders scoped to the caller's company and authorized sites."""
     try:
-        orders = list_orders(db, principal, site_id=site_id)
+        orders = list_orders(db, principal, site_id=site_id, limit=limit + 1, offset=offset, schedulable=schedulable)
     except AuthorizationError as exc:
         _raise_authz_error(db, principal, exc, entity_type="order", target_site_id=site_id)
+    if len(orders) > limit:
+        response.headers["X-Next-Offset"] = str(offset + limit)
+    orders = orders[:limit]
     return [_to_order_response(o) for o in orders]
 
 

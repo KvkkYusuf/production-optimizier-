@@ -153,7 +153,23 @@ def load_site_planning_context(
         raise NotFoundError()
 
     issues: list[dict[str, Any]] = []
+    # Engineering safety envelope, not assumed factory capacity. Reject rather than
+    # silently truncate an optimization input (historical rows are not solver inputs).
+    max_order_rows = 500
+    max_active_lines = 500
+    max_operations = 2000
+    max_active_machines = 200
+
+    def ensure_budget(actual: float, maximum: int, resource: str) -> None:
+        if actual > maximum:
+            raise IncompleteOptimizationDataError(({
+                "code": "PLANNING_INPUT_LIMIT", "resource": resource, "limit": maximum,
+                "message": f"Planning {resource} exceeds {maximum}; select a smaller scope.",
+            },))
+
+    ensure_budget((horizon_end - horizon_start).total_seconds() / 86400, 90, "horizon_days")
     if order_ids is not None:
+        ensure_budget(len(order_ids), max_order_rows, "orders")
         unique_order_ids = list(dict.fromkeys(order_ids))
         if not unique_order_ids:
             issues.append(
@@ -183,10 +199,12 @@ def load_site_planning_context(
                     OrderRow.site_id == site_id,
                     OrderRow.status.in_(("open", "in_progress")),
                 )
-                .order_by(OrderRow.requested_due_at, OrderRow.order_no)
+                .order_by(OrderRow.requested_due_at, OrderRow.order_no, OrderRow.id)
+                .limit(max_order_rows + 1)
             )
         )
 
+    ensure_budget(len(db_orders), max_order_rows, "orders")
     if not db_orders:
         issues.append(
             {
@@ -197,18 +215,13 @@ def load_site_planning_context(
         raise IncompleteOptimizationDataError(tuple(issues))
 
     order_by_id = {o.id: o for o in db_orders}
-    db_lines = list(
-        db.scalars(
-            select(OrderLine)
-            .where(OrderLine.order_id.in_(order_by_id.keys()))
-            .order_by(OrderLine.order_id, OrderLine.line_no)
-        )
-    )
-    active_lines = (
-        list(db_lines)
-        if include_completed_lines
-        else [line for line in db_lines if line.quantity - line.completed_quantity > 0]
-    )
+    line_stmt = select(OrderLine).where(OrderLine.order_id.in_(order_by_id.keys()))
+    if not include_completed_lines:
+        line_stmt = line_stmt.where(OrderLine.quantity > OrderLine.completed_quantity)
+    active_lines = list(db.scalars(
+        line_stmt.order_by(OrderLine.order_id, OrderLine.line_no).limit(max_active_lines + 1)
+    ))
+    ensure_budget(len(active_lines), max_active_lines, "order_lines")
     if not active_lines:
         issues.append(
             {
@@ -271,8 +284,10 @@ def load_site_planning_context(
             select(ProductOperation)
             .where(ProductOperation.product_id.in_(ordered_product_ids))
             .order_by(ProductOperation.product_id, ProductOperation.sequence_no)
+            .limit(max_operations + 1)
         )
     )
+    ensure_budget(len(db_steps), max_operations, "routing_steps")
     steps_by_product_id: dict[uuid.UUID, list[ProductOperation]] = defaultdict(list)
     operation_ids: set[uuid.UUID] = set()
     for step in db_steps:
@@ -312,7 +327,7 @@ def load_site_planning_context(
                 Machine.site_id == site_id,
                 Machine.is_active.is_(True),
                 Machine.status != "inactive",
-            )
+            ).limit(max_active_machines + 1)
         )
     )
     machine_by_id = {m.id: m for m in db_machines}
@@ -322,18 +337,25 @@ def load_site_planning_context(
         for g in db.scalars(select(MachineGroup).where(MachineGroup.site_id == site_id))
     }
 
+    ensure_budget(len(db_machines), max_active_machines, "machines")
+    operation_count = sum(len(steps_by_product_id[line.product_id]) for line in active_lines)
+    ensure_budget(operation_count, max_operations, "operations")
+    ensure_budget(operation_count * len(db_machines), 100_000, "operation_machine_candidate_envelope")
+
     # Load capabilities for active site machines
     cap_rows = (
         list(
             db.scalars(
                 select(MachineCapabilityRow).where(
                     MachineCapabilityRow.machine_id.in_(machine_by_id.keys()),
-                )
+                    MachineCapabilityRow.operation_id.in_(operation_ids),
+                ).limit(100_001)
             )
         )
         if machine_by_id
         else []
     )
+    ensure_budget(len(cap_rows), 100_000, "capabilities")
     # Index exact (machine_id, product_id, operation_id) and wildcard (machine_id, None, op_id)
     cap_lookup: dict[tuple[uuid.UUID, uuid.UUID | None, uuid.UUID], MachineCapabilityRow] = {}
     for cr in cap_rows:

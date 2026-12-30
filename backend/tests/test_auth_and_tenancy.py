@@ -539,6 +539,14 @@ def test_cross_tenant_and_cross_site_isolation_for_machines_and_orders(
         )
         assert created_o.status_code == 201
         assert created_o.json()["company_id"] == str(seed_world.comp_a_id)
+        page1 = client.get(f"/api/v1/orders?site_id={seed_world.site_a1_id}&limit=1")
+        assert page1.status_code == 200 and page1.headers["X-Next-Offset"] == "1"
+        page2 = client.get(f"/api/v1/orders?site_id={seed_world.site_a1_id}&limit=1&offset=1")
+        assert page2.status_code == 200 and "X-Next-Offset" not in page2.headers
+        assert {page1.json()[0]["id"], page2.json()[0]["id"]} == {str(seed_world.order_a1_id), created_o.json()["id"]}
+        assert client.get(f"/api/v1/orders?site_id={seed_world.site_b1_id}&limit=1").status_code == 403
+        assert client.get("/api/v1/orders?limit=201").status_code == 422
+        assert client.get("/api/v1/orders?offset=-1").status_code == 422
 
         patch_o = client.patch(
             f"/api/v1/orders/{seed_world.order_a1_id}",

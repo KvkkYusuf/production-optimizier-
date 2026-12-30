@@ -24,7 +24,7 @@ class OptimizationRunCreateRequest(BaseModel):
     plan_name: str = Field(min_length=1, max_length=150)
     horizon_start: datetime
     horizon_end: datetime
-    order_ids: list[uuid.UUID] | None = None
+    order_ids: list[uuid.UUID] | None = Field(default=None, max_length=500)
     max_time_seconds: float = Field(default=15.0, ge=1.0, le=300.0)
     include_downtime: bool = True
     random_seed: int | None = Field(default=None, ge=0, le=2_147_483_647)

@@ -162,6 +162,7 @@ def test_middleware_readiness_and_unauthenticated_ops_metrics(
         ready_resp = client.get("/health/ready", headers={"X-Request-ID": "pilot-req-99"})
     assert ready_resp.status_code == 200
     assert ready_resp.headers["X-Request-ID"] == "pilot-req-99"
+    assert float(ready_resp.headers["Server-Timing"].removeprefix("app;dur=")) >= 0
     assert ready_resp.json()["status"] == "demo_only"
     assert ready_resp.json()["database"] == "not_configured"
     assert any("pilot-req-99" in rec.message for rec in caplog.records)

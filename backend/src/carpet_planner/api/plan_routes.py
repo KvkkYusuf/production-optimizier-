@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import re
 import uuid
-from typing import NoReturn
+from typing import Annotated, NoReturn
 
-from fastapi import APIRouter, HTTPException, Response, status
+from fastapi import APIRouter, HTTPException, Query, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -136,16 +136,22 @@ def _raise_plan_authz_error(
 
 @router.get("", response_model=list[PlanResponse])
 def get_plans(
+    response: Response,
     principal: CurrentPrincipal,
     db: DbSession,
     site_id: uuid.UUID | None = None,
     plan_status: PlanStatus | None = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
+    offset: Annotated[int, Query(ge=0, le=10_000_000)] = 0,
 ) -> list[PlanResponse]:
     """List production plans scoped to caller's company and authorized sites."""
     try:
-        plans = list_plans(db, principal, site_id=site_id, status=plan_status)
+        plans = list_plans(db, principal, site_id=site_id, status=plan_status, limit=limit + 1, offset=offset)
     except AuthorizationError as exc:
         _raise_plan_authz_error(db, principal, exc, target_site_id=site_id)
+    if len(plans) > limit:
+        response.headers["X-Next-Offset"] = str(offset + limit)
+    plans = plans[:limit]
     names = _resolve_user_names(db, plans)
     return [_to_plan_response(plan, names) for plan in plans]
 
@@ -215,16 +221,22 @@ def get_plan_detail(
 @router.get("/{plan_id}/assignments", response_model=list[PlanAssignmentResponse])
 def get_plan_assignments(
     plan_id: uuid.UUID,
+    response: Response,
     principal: CurrentPrincipal,
     db: DbSession,
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
+    offset: Annotated[int, Query(ge=0, le=10_000_000)] = 0,
 ) -> list[PlanAssignmentResponse]:
     """List scheduled assignments for a plan inside caller's company and site scope."""
     try:
-        rows = list_plan_assignments(db, principal, plan_id=plan_id)
+        rows = list_plan_assignments(db, principal, plan_id=plan_id, limit=limit + 1, offset=offset)
     except AuthorizationError as exc:
         _raise_plan_authz_error(db, principal, exc)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail="Resource not found") from exc
+    if len(rows) > limit:
+        response.headers["X-Next-Offset"] = str(offset + limit)
+    rows = rows[:limit]
     return [
         PlanAssignmentResponse(
             id=row.id,
