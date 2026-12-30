@@ -42,7 +42,7 @@ Yalnız ayrı yetkili boş pilot DB/izole kabul ortamında. Üretim DB üzerinde
 
 ```bash
 compose() { docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env "$@"; }
-compose build api worker proxy
+compose build --pull db redis api worker proxy
 compose up -d --wait db redis
 compose run --rm --no-deps -e DB_ADMIN_URL -e DB_MIGRATION_PASSWORD -e DB_API_PASSWORD -e DB_WORKER_PASSWORD api python scripts/provision_db_roles.py create --dedicated-database
 compose run --rm --no-deps -e DATABASE_URL="$MIGRATION_DATABASE_URL" api alembic -c backend/alembic.ini upgrade head

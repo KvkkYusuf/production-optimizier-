@@ -6,7 +6,10 @@ x-logging: &default-logging
 
 services:
   db:
-    image: postgres:17-alpine
+    image: carpet-planner-postgres:17-hardened
+    build:
+      context: ..
+      dockerfile: deploy/postgres/Dockerfile
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -29,7 +32,10 @@ services:
     logging: *default-logging
 
   redis:
-    image: redis:7-alpine
+    image: carpet-planner-redis:7-hardened
+    build:
+      context: ..
+      dockerfile: deploy/redis/Dockerfile
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true

@@ -288,8 +288,11 @@ def _run_profile(
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--synthetic", action="store_true", required=True)
-    parser.add_argument("--workers", type=int, choices=(1, 2, 4), default=1)
+    parser.add_argument("--workers", type=int, choices=(1, 2, 4, 6, 8), default=1)
     parser.add_argument("--client-mode", choices=("threads", "async"), default="threads")
+    parser.add_argument("--pool-size", type=int, default=None, help="Optional per-process pool size")
+    parser.add_argument("--pool-overflow", type=int, default=None, help="Optional per-process overflow")
+
     args = parser.parse_args()
     assert args.synthetic
     raw_url = os.environ.get("TEST_DATABASE_URL", "")
@@ -310,8 +313,10 @@ def main() -> int:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     base = f"http://127.0.0.1:{port}"
-    pool_size = 20 // args.workers
-    pool_overflow = 30 // args.workers
+    pool_size = args.pool_size if args.pool_size is not None else 20 // args.workers
+    pool_overflow = args.pool_overflow if args.pool_overflow is not None else 30 // args.workers
+    if not 1 <= pool_size <= 50 or not 0 <= pool_overflow <= 50:
+        parser.error("Pool size must be 1–50; overflow must be 0–50")
     env = {**os.environ,"DATABASE_URL":raw_url,"REDIS_URL":os.environ["TEST_REDIS_URL"],
            "APP_ENV":"development","COOKIE_SECURE":"false","SESSION_CSRF_SECRET":secrets.token_hex(32),
            "DB_POOL_SIZE":str(pool_size),"DB_MAX_OVERFLOW":str(pool_overflow)}

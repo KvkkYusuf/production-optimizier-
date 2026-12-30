@@ -27,7 +27,12 @@ def evaluate(report: dict) -> tuple[int, int]:
                 disposition = "REVIEW"
             else:
                 continue
-            print(disposition, severity, vulnerability["VulnerabilityID"], vulnerability["PkgName"])
+            print(
+                disposition, severity, vulnerability["VulnerabilityID"], vulnerability["PkgName"],
+                "installed=" + str(vulnerability.get("InstalledVersion", "?")),
+                "fixed=" + str(vulnerability.get("FixedVersion", "")),
+                "target=" + str(result.get("Target", "?")),
+            )
     return blocked, unfixed_high
 
 

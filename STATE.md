@@ -14,6 +14,6 @@
 - Önceki fazlar: Faz 2–10 yazılımsal kapanışları CRUD, planlama, gerçekleşen üretim, ML ve salt okunur entegrasyonlar.
 - Chromium gerçek synthetic pilot: login→Redis worker draft→Gantt/tablo→manager approve/activate; 0 sayfa exception, LCP 792 ms/CLS 0; tek gözlem, max event 240 ms.
 - R3.1: dar indeks sayfası/projection, tek worker auth+order, erken DB iadesi, ASGI middleware; Redis hesap kotası, actor idempotency, ham URL log temizliği, proxy forwarded-IP hardening, Nginx 1.30.9 ve dört imaj için Trivy CI kapısı.
-- R3.1 odaklı 35/35, Ruff/Mypy başarılı. 100k ilk tekrar API read/write p95 917,39/932,65 ms, 0/600 hata (aynı ortam taban 1389,45/1165,54); hedef henüz açık, nihai tekrar/CI sürüyor.
+- R3.1 odaklı 35/35, Ruff/Mypy başarılı. 100k nihai 4 süreç/thread API p95 874,29/821,50 ms, 0/600 hata (taban 1389,45/1165,54); async karşılaştırması da hedef dışı. 10k thread tüm eşikleri geçti. İlk Trivy CI 52820760832 dört imajda blocker saptadı; setuptools/Alpine güncellemeleri ve PostgreSQL su-exec, ikinci scan/Compose CI bekleniyor.
 - Kalan: 100k SLO, yeni image scan doğrulaması, browser INP/field p75/stres, birleşik çok süreçli metrikler, saha güvenliği, pilot UAT ve gerçek veri onayı.
 - Gerçek fabrika verisi yok; PLC/OT yazma yok. main birleştirme ve deployment yapılmadı; yalnız geliştirme dalı.

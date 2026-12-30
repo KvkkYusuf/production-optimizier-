@@ -157,19 +157,15 @@ jobs:
             image: carpet-planner-frontend:scan
             dockerfile: frontend/Dockerfile
           - name: postgres
-            image: postgres:17-alpine
-            dockerfile: ""
+            image: carpet-planner-postgres:17-hardened
+            dockerfile: deploy/postgres/Dockerfile
           - name: redis
-            image: redis:7-alpine
-            dockerfile: ""
+            image: carpet-planner-redis:7-hardened
+            dockerfile: deploy/redis/Dockerfile
     steps:
       - uses: actions/checkout@v4
-      - name: Build the application image
-        if: matrix.dockerfile != ''
+      - name: Build the exact release image
         run: docker build --pull -f "${{ matrix.dockerfile }}" -t "${{ matrix.image }}" .
-      - name: Pull the production data-service image
-        if: matrix.dockerfile == ''
-        run: docker pull "${{ matrix.image }}"
       - name: Record exact scanned image identity
         run: docker image inspect --format '{{.Id}} {{json .RepoDigests}}' "${{ matrix.image }}"
       - name: Scan OS and library vulnerabilities

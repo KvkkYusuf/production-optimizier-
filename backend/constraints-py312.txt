@@ -45,6 +45,7 @@ python-multipart==0.0.32
 pytz==2026.6
 redis==6.4.0
 ruff==0.17.8
+setuptools==84.2.1
 sqlalchemy==2.1.10
 starlette==1.6.0
 typing-extensions==4.16.0

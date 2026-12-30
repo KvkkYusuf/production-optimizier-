@@ -18,7 +18,7 @@ COPY data/demo ./data/demo
 COPY scripts/bootstrap_pilot_site.py ./scripts/bootstrap_pilot_site.py
 COPY scripts/provision_db_roles.py ./scripts/provision_db_roles.py
 
-RUN pip install --upgrade pip && \
+RUN pip install --upgrade pip setuptools==84.2.1 && \
     pip install -c backend/constraints-py312.txt ./backend && \
     chown -R appuser:appuser /app
 

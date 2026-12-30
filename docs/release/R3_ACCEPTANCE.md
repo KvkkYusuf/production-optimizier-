@@ -47,6 +47,23 @@ Nihai CI [52745118906](https://github.com/KvkkYusuf/production-optimizier-/actio
 - Proxy, dışarıdan gelen X-Forwarded-For zincirini aktarmak yerine gerçek eş IP'yi kullanır. Nginx erişim logu query/path içermez, Uvicorn ham access log kapalı. Nginx 1.30.9 stable Alpine güncellemesi.
 - CI dört imajı (backend/worker, frontend proxy, PostgreSQL, Redis) Trivy ile tarar. CRITICAL ve düzeltilebilir HIGH bloke; düzeltmesi olmayan HIGH raporlanır ve yayın öncesi ayrı incelenir; rapor/scan hatası başarısızlıktır. Gerçek taramanın sonucu CI'da teyit edilmeden temiz denmez.
 
-Aynı laboratuvarda yeni ölçüm: eski kod thread istemcisi ile 100k p95 API read/write 1389,45/1165,54 ms, E2E 1804,30/1398,60 ms; ilk optimizasyon 917,39/932,65 ms, E2E 1218,22/1064,70 ms, 0/600 hata; 180,05 → 170,11 ms submit. Hedef 500/700/1000 ms aynen korunuyor; ilk optimizasyon büyüme kapısını geçmedi. Son projeksiyon ve aynı iş yükünde ayrı async istemci karşılaştırması sürüyor.
+Aynı laboratuvarda yeni ölçüm: eski kod thread istemcisi ile 100k p95 API read/write 1389,45/1165,54 ms, E2E 1804,30/1398,60 ms; ilk optimizasyon 917,39/932,65 ms, E2E 1218,22/1064,70 ms, 0/600 hata; 180,05 → 170,11 ms submit. Hedef 500/700/1000 ms aynen korunuyor; ilk optimizasyon büyüme kapısını geçmedi. Son projeksiyon ve aynı iş yükünde ayrı async istemci karşılaştırması aşağıdadır.
 
-Odaklı 35/35 test, Ruff ve Mypy başarılı. Tam test, tekrar yük ve yeni imaj taraması sonuçları bekleniyor. Main birleştirilmedi, yayınlama yapılmadı.
+Odaklı 35/35 test, Ruff ve Mypy başarılı. Tam test ve ikinci imaj taraması sonuçları bekleniyor. Main birleştirilmedi, yayınlama yapılmadı.
+
+### Nihai kodun dört süreçli karşılaştırması
+
+| Profil (100k/5 tesis/50 kullanıcı) | API read p95 | API write p95 | E2E read/write p95 | Submit | Hata |
+|---|---:|---:|---:|---:|---:|
+| Önceki kod, thread istemci | 1389,45 | 1165,54 | 1804,30 / 1398,60 | 180,05 | 0/600 |
+| R3.1, thread istemci | 874,29 | 821,50 | 1121,30 / 944,31 | 136,30 | 0/600 |
+| Önceki kod, async istemci | 1383,71 | 1591,06 | 1574,16 / 1827,73 | 143,47 | 0/600 |
+| R3.1, async istemci | 1207,92 | 895,59 | 1430,70 / 1144,88 | 342,69 | 0/600 |
+
+Aynı thread profili: read p95 %37,1, write %29,5 iyileşti; 39,12 → 68,13 read/s (karma trafik). Async istemci de gerçek 50 ayrı cookie/CSRF oturumu, 10 okuma + 2 yazma/kullanıcı ve aynı offsetleri kullanır, eşikler değişmedi. Her iki istemciyle 100k SLO halen açık. 10k final thread API 264,37/118,28; E2E 403,11/191,21; submit 504,30; tüm hedefler geçti. Pool parametreleri artık ölçülebilir; üretim ayarı değiştirilmedi.
+
+### İmaj güvenliği ilk tarama ve giderme
+
+GitHub Actions [52820760832](https://github.com/KvkkYusuf/production-optimizier-/actions/runs/52820760832): Trivy dört imajda bloklayıcı kayıt saptadı. Backend 1 düzeltilebilir HIGH (setuptools), 53 düzeltmesi listelenmemiş HIGH; proxy 9 HIGH; Redis 13 HIGH; PostgreSQL 33 kayıt (1 CRITICAL, 32 HIGH; Alpine paketleri ve Go binary). Paket-bulgu sayısı benzersiz CVE sayısı değildir. Kapı bunları engelledi.
+- Backend setuptools 84.2.1; nginx/Redis/PostgreSQL Alpine güvenlik güncellemeleri build esnasında; PostgreSQL 17 upstream entrypoint'inde eski gosu yerine Alpine imzalı su-exec ile aynı postgres kullanıcıya yetki düşürme, build ve CI doğrulaması. Compose ve imaj tarama matrisi aynı yeni data-service Dockerfile'larını kullanır, major sürümler/volume/TLS ayarları korunur. Nginx erişim logundan IP de çıkarıldı.
+- Yeni taramada kalan düzeltilmemiş HIGH'lar ve runtime uyumluluğu gerçek CI ile teyit edilmeli. Açıklar maskelenmedi. Gerçek production volume üzerinde değişiklik yok.

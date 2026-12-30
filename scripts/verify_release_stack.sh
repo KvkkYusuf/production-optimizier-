@@ -44,11 +44,14 @@ cp "$TMP/ca.crt" deploy/certs/ca/ca.crt
 cp "$TMP/ca.crt" deploy/certs/redis/ca.crt
 chmod 755 deploy/certs deploy/certs/{db,redis,ca} deploy/secrets
 chmod 644 deploy/certs/db/server.crt deploy/certs/redis/{server.crt,ca.crt} deploy/certs/ca/ca.crt deploy/certs/fullchain.pem
+# Build exact hardened data-service images before discovering certificate owners.
+docker build --pull -f deploy/postgres/Dockerfile -t carpet-planner-postgres:17-hardened .
+docker build --pull -f deploy/redis/Dockerfile -t carpet-planner-redis:7-hardened .
 # Use actual image service UID/GID; private keys readable only by their service user.
-pg_uid="$(docker run --rm --entrypoint id postgres:17-alpine -u postgres)"
-pg_gid="$(docker run --rm --entrypoint id postgres:17-alpine -g postgres)"
-redis_uid="$(docker run --rm --entrypoint id redis:7-alpine -u redis)"
-redis_gid="$(docker run --rm --entrypoint id redis:7-alpine -g redis)"
+pg_uid="$(docker run --rm --entrypoint id carpet-planner-postgres:17-hardened -u postgres)"
+pg_gid="$(docker run --rm --entrypoint id carpet-planner-postgres:17-hardened -g postgres)"
+redis_uid="$(docker run --rm --entrypoint id carpet-planner-redis:7-hardened -u redis)"
+redis_gid="$(docker run --rm --entrypoint id carpet-planner-redis:7-hardened -g redis)"
 sudo chown "$pg_uid:$pg_gid" deploy/certs/db/server.key
 sudo chown "$redis_uid:$redis_gid" deploy/certs/redis/server.key
 chmod 600 deploy/certs/privkey.pem
