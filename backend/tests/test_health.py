@@ -6,7 +6,9 @@ from fastapi.testclient import TestClient
 from carpet_planner.api.main import create_app
 
 
-def test_health_returns_demo_metadata() -> None:
+def test_health_returns_demo_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("APP_ENV", "development")
     client = TestClient(create_app())
     response = client.get("/health")
     assert response.status_code == 200

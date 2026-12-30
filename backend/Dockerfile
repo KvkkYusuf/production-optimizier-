@@ -20,6 +20,9 @@ COPY scripts/provision_db_roles.py ./scripts/provision_db_roles.py
 
 RUN pip install --upgrade pip setuptools==84.2.1 && \
     pip install -c backend/constraints-py312.txt ./backend && \
+    python -m pip check && \
+    python -m pip uninstall -y pip && \
+    python -c "import importlib.util; assert importlib.util.find_spec('pip') is None" && \
     chown -R appuser:appuser /app
 
 USER appuser
