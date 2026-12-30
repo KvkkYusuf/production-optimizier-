@@ -21,9 +21,9 @@ Hedef: okuma p95 500 ms, yazma p95 700 ms, submit 1000 ms. Pilot 73,18 okuma/s v
 ## Kabul kararı
 
 - Pilot sentetik yük kapısı GEÇTİ; büyüme kapısı AÇIK. 50 eşzamanlı kullanıcıda hata yok ancak standart okuma ve yazma gecikmesi kabul edilmez.
-- 179 backend testi, 21 frontend testi, migration round-trip, gerçek Redis ve ayrı roller, Ruff/Mypy/TypeScript/build kontrolleri yerelde geçti; son küçük sınır ve timing değişiklikleri için tekrar CI/focused test gereklidir. 100k sonuçları gerçek fabrika verisi değildir.
+- 179 backend testi, 21 frontend testi, migration round-trip, gerçek Redis ve ayrı roller, Ruff/Mypy/TypeScript/build kontrolleri yerelde geçti; son küçük sınır ve timing değişiklikleri 41/41 focused ve son CI 180/180 ile geçti. 100k sonuçları gerçek fabrika verisi değildir.
 - Bir sonraki performans işi: ayrılmış yük üreticisi ve izole eşdeğer staging hostu, DB/pool/thread profili ve süreçler arası birleşik metrikler, daha yoğun yazma ve karma endpoint trafiği, keyset sayfalama (derin offset), browser Core Web Vitals, stres kırılma noktası ve pilot aylık erişilebilirlik. Önce ölç, sonra hedefi değiştirmeden tekrar doğrula.
-- Planlanmış veya gerçek fabrika verisiyle UAT, sahada kabul, container vulnerability scan ve dağıtım için ayrı onay gerekir. Canlıya alınmadı.
+- Gerçek fabrika verisiyle UAT, sahada kabul, container vulnerability scan ve dağıtım için ayrı onay gerekir. Canlıya alınmadı.
 
 ## Son odaklı ve tarayıcı doğrulaması
 
@@ -32,3 +32,9 @@ Hedef: okuma p95 500 ms, yazma p95 700 ms, submit 1000 ms. Pilot 73,18 okuma/s v
 - Üretim JS bundle + gerçek Chromium, geliştirme modundaki gerçek API/PG/Redis ve bağımsız worker; sentetik 30 sipariş, login → enqueue → draft → Gantt/table → yönetici onay/aktivasyon, 0 sayfa exception. İlk yerel preview yanlış Origin nedeniyle 403 verdi; doğru açık izinle test tekrarlandı (CSRF Origin koruması korunmuştur).
 - Tek desktop laboratuvar gözlemi: LCP 792 ms, CLS 0, optimize tab geçişi 86,74 ms. PerformanceObserver'da en uzun gözlenen event 240 ms; bu, alan INP/p75 ölçümü değildir ve 200 ms hedefini geçtiğine dair kanıt yoktur. Mobil/field ve tekrarlı browser p75 açık.
 - Deneysel projection/ORM azaltımı büyüme profilinde 1 okuma hatası ve daha kötü gecikme gösterdi; eşzamanlı frontend testi de ortamı etkileyebileceğinden sebep kesinleştirilmedi. Deney geri alındı, doğrulanmış branch kodu korundu.
+
+### Ek kapasite denemesi (8 süreç, ayrı sentetik lab)
+
+Aynı kaynak kod, 8 API process, süreç başına pool 2/overflow 4, yaklaşık 1381 MB worker RSS toplamı. 10k/10 kullanıcı API read/write p95 **103,99/119,79 ms**, E2E 156,12/167,91 ms, submit 95,53 ms. 100k/50 kullanıcı API read/write p95 **843,82/1106,18 ms**, E2E 1144,26/1395,24 ms, submit 307,48 ms, 0/600 hata, EXPLAIN tek prob 8,97 ms. Büyüme profili yine kabul dışı. Üretim ayarını değiştirmedik; süreç sayısı artırımı tek başına çözüm değil.
+
+Nihai CI [52745118906](https://github.com/KvkkYusuf/production-optimizier-/actions/runs/52745118906) 3/3 iş başarılı, 180 backend ve 22 frontend test geçti; gerçek Compose backup/restore ve restart başarılı. CI işlevsel doğrulama büyüme SLO'sunu geçilmiş saymaz. R3 performans kapısı AÇIK.
