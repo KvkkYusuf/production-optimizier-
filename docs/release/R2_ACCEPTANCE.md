@@ -13,7 +13,7 @@ Temel: R1 RC1, GitHub geliştirme dalı `feat/r1-release-hardening`, commit `62e
 
 Yerel ayrı rol çalışması (PostgreSQL 17.12): migration rolüyle upgrade, API rolüyle sentetik seed ve HTTP giriş/iş oluşturma, worker rolüyle taslak, manager rolüyle onay/aktivasyon; DDL ve audit silme hakları reddedildi. **Başarılı.**
 
-Yerel full pytest: 179 passed, 0 failed, 0 skipped (3 deprecation uyarısı, 153.13 s); PostgreSQL 17.12 + Redis 6.2.14; migration 0001–0005 upgrade/downgrade/upgrade başarılı. Frontend 21/21 test, typecheck/build başarılı. Son kısıt sorgusu ve test değişiklikleri ayrıca doğrulanacaktır. Docker bu ortamda mevcut değil; yeni CI Compose sonucu nihai kabulde izlenmelidir.
+Yerel full pytest: 179 passed, 0 failed, 0 skipped (3 deprecation uyarısı, 153.13 s); PostgreSQL 17.12 + Redis 6.2.14; migration 0001–0005 upgrade/downgrade/upgrade başarılı. Frontend 21/21 test, typecheck/build başarılı. Son kısıt sorgusu ve test değişiklikleri 41/41 odaklı test ile doğrulandı. Docker bu ortamda mevcut değil; yeni CI Compose sonucu nihai kabulde izlenmelidir.
 
 ## Açık kabul kapıları
 
@@ -21,3 +21,7 @@ Yerel full pytest: 179 passed, 0 failed, 0 skipped (3 deprecation uyarısı, 153
 - Gerçek pilot veri/UAT/operatör onayı ve saha güvenlik testi. CI sentetik verisi gerçek fabrika kanıtı değildir.
 - Çok süreçli uygulama SLO metriği henüz süreçler arası birleşik veri kaynağı değildir; sahada çoklu API process açmadan birleşik ölçüm şarttır.
 - R3 performans kapısı ayrı, gerçek veriye geçiş ve yayın izni verilmemiştir.
+
+### Uzak CI 52744236843
+
+Backend test/lint/typecheck/migration/demo ve frontend test/audit/build işleri geçti; backend ve frontend container imajları da build edildi. Gerçek Compose readiness (DB+Redis TLS), API/worker rol ve Redis auth kontrolleri geçti. CI host Python 3.14 HTTPS istemcisi CA sertifikasında keyUsage olmadığından devam akışını reddetti. CA ve leaf sertifikalarının X.509 uzantıları düzeltilip `openssl verify -x509_strict -purpose sslserver` doğrulaması zorunlu kılındı; yerel hostname ile katı zincir doğrulaması geçti. Sertifika denetimi gevşetilmedi. Yeni CI koşusu worker restart ve backup/restore kapanışını doğrulamalı.

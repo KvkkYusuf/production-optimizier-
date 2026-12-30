@@ -2,14 +2,15 @@
 - Aktif kart: S5.1 / Faz 1 Keşif & Pilot Saha Hazırlığı; yazılı pilot anlaşması, S5.2 doğrulanmış saha verisi, S5.3 canlı öneri modu kabulü bekleniyor.
 - 30.12.2026: `main` tabanı `b7e3738`; R1 RC1 uzak `feat/r1-release-hardening` dalında `62ea789`; Actions 52700928666 backend/frontend/imaj build tamamı başarılı.
 - R2: atomik worker fence/claim, site-sınırlı stale redrive, idempotent broker hata dönüşü, ortak Redis rate limit/fail-closed, DB/Redis readiness, en az ayrıcalıklı migration/API/worker rolleri; backup hedefi var ise güvenli red.
-- R2 kanıtları: `docs/release/R2_ACCEPTANCE.md`; izole production-like CI Compose TLS/restart/backup tatbikatı eklendi; yeni CI sonucu izlenecek.
+- R2 kanıtları: `docs/release/R2_ACCEPTANCE.md`; izole production-like CI Compose TLS/restart/backup tatbikatı eklendi; 52744236843 backend/frontend ve Docker build, TLS readiness ve roller geçti; CA keyUsage hatası düzeltildi, tam rerun gerekli.
 - R3: sınırlandırılmış kararlı sayfalar, 0005 index migration, Gantt satır/zaman pencereleri, istemci eski istek koruması ve açıklayıcı solver input bütçeleri; `docs/release/R3_ACCEPTANCE.md`.
-- Yerel Python 3.12.16/PG 17.12/Redis 6.2.14: full 179 passed/0 failed/0 skipped, 3 deprecation uyarısı; son küçük değişikliklere focused tekrar; 0001–0005 upgrade/downgrade/upgrade başarılı.
+- Yerel Python 3.12.16/PG 17.12/Redis 6.2.14: full 179 passed/0 failed/0 skipped, 3 deprecation uyarısı; son değişikliklere 41/41 focused tekrar (49,70 s); 0001–0005 upgrade/downgrade/upgrade başarılı.
 - Ayrı roller gerçek PG ile doğrulandı: migration, seed, API login/enqueue, worker draft, manager approve/activate, kısıtlı DDL/audit/worker yazma.
-- Frontend: Node 24, typecheck, 21/21 test, build; önceden temiz paket taramaları (RC1).
+- Frontend: Node 24, typecheck, 22/22 test (ek büyük Gantt testi dahil), build; önceden temiz paket taramaları (RC1).
 - R3 sentetik 10k, 10 kullanıcı, 4 API süreç: server read/write p95 220,46/69,36 ms, E2E 360,11/122,94 ms, submit 356,43 ms, 0 hata — geçti.
 - R3 sentetik 100k, 50 kullanıcı, 4 API süreç: server read/write p95 1398,24/929,35 ms, E2E 1730,44/1187,52 ms, submit 253,47 ms, 0 hata — SLO geçmedi; 500/700 ms hedefleri açık.
 - R1: CP-SAT kaynak/kalite koruması, EDD doğrulanmış fallback, immutable snapshot ve human approval; demo üretimde kapalı.
 - Önceki fazlar: Faz 2–10 yazılımsal kapanışları CRUD, planlama, gerçekleşen üretim, ML ve salt okunur entegrasyonlar.
-- Kalan: isolated CI Compose TLS/backup kanıtı, image scan, 100k SLO, browser Vitals/stres, birleşik çok süreçli metrikler, saha güvenliği, pilot UAT ve gerçek veri onayı.
+- Chromium gerçek synthetic pilot: login→Redis worker draft→Gantt/tablo→manager approve/activate; 0 sayfa exception, LCP 792 ms/CLS 0; tek gözlem, max event 240 ms.
+- Kalan: isolated CI Compose TLS/backup kanıtı, image scan, 100k SLO, browser INP/field p75/stres, birleşik çok süreçli metrikler, saha güvenliği, pilot UAT ve gerçek veri onayı.
 - Gerçek fabrika verisi yok; PLC/OT yazma yok. main birleştirme ve deployment yapılmadı; yalnız geliştirme dalı.

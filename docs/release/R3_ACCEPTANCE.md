@@ -24,3 +24,11 @@ Hedef: okuma p95 500 ms, yazma p95 700 ms, submit 1000 ms. Pilot 73,18 okuma/s v
 - 179 backend testi, 21 frontend testi, migration round-trip, gerçek Redis ve ayrı roller, Ruff/Mypy/TypeScript/build kontrolleri yerelde geçti; son küçük sınır ve timing değişiklikleri için tekrar CI/focused test gereklidir. 100k sonuçları gerçek fabrika verisi değildir.
 - Bir sonraki performans işi: ayrılmış yük üreticisi ve izole eşdeğer staging hostu, DB/pool/thread profili ve süreçler arası birleşik metrikler, daha yoğun yazma ve karma endpoint trafiği, keyset sayfalama (derin offset), browser Core Web Vitals, stres kırılma noktası ve pilot aylık erişilebilirlik. Önce ölç, sonra hedefi değiştirmeden tekrar doğrula.
 - Planlanmış veya gerçek fabrika verisiyle UAT, sahada kabul, container vulnerability scan ve dağıtım için ayrı onay gerekir. Canlıya alınmadı.
+
+## Son odaklı ve tarayıcı doğrulaması
+
+- Yeni sınır/timing/tenant/recovery testleri dahil 41/41 odaklı backend testi; 49,70 s, 1 deprecation uyarısı. Önceki tam 179 testin üstüne ayrı tur; sayılar toplanmaz.
+- 4 frontend dosyasında 22/22 test. Yeni Gantt testi 25 makine ve 201 atama ile 20 makine, 14 günlük pencere ve 100 tablo satırı; sonraki pencerelere erişimi doğrular.
+- Üretim JS bundle + gerçek Chromium, geliştirme modundaki gerçek API/PG/Redis ve bağımsız worker; sentetik 30 sipariş, login → enqueue → draft → Gantt/table → yönetici onay/aktivasyon, 0 sayfa exception. İlk yerel preview yanlış Origin nedeniyle 403 verdi; doğru açık izinle test tekrarlandı (CSRF Origin koruması korunmuştur).
+- Tek desktop laboratuvar gözlemi: LCP 792 ms, CLS 0, optimize tab geçişi 86,74 ms. PerformanceObserver'da en uzun gözlenen event 240 ms; bu, alan INP/p75 ölçümü değildir ve 200 ms hedefini geçtiğine dair kanıt yoktur. Mobil/field ve tekrarlı browser p75 açık.
+- Deneysel projection/ORM azaltımı büyüme profilinde 1 okuma hatası ve daha kötü gecikme gösterdi; eşzamanlı frontend testi de ortamı etkileyebileceğinden sebep kesinleştirilmedi. Deney geri alındı, doğrulanmış branch kodu korundu.

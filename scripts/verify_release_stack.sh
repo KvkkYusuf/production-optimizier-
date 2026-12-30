@@ -23,17 +23,21 @@ cleanup() {
 }
 trap cleanup EXIT
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=Carpet-CI-CA \
+  -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
+  -addext "keyUsage=critical,keyCertSign,cRLSign" \
+  -addext "subjectKeyIdentifier=hash" \
   -keyout "$TMP/ca.key" -out "$TMP/ca.crt" >/dev/null 2>&1
 issue() {
   local name="$1" out="$2" san="$3"
   openssl req -newkey rsa:2048 -nodes -subj "/CN=$name" -keyout "$out/server.key" -out "$TMP/$name.csr" >/dev/null 2>&1
-  printf 'subjectAltName=%s\nextendedKeyUsage=serverAuth\n' "$san" >"$TMP/$name.ext"
+  printf 'subjectAltName=%s\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\n' "$san" >"$TMP/$name.ext"
   openssl x509 -req -in "$TMP/$name.csr" -CA "$TMP/ca.crt" -CAkey "$TMP/ca.key" \
     -CAcreateserial -days 1 -extfile "$TMP/$name.ext" -out "$out/server.crt" >/dev/null 2>&1
 }
 issue db deploy/certs/db DNS:db
 issue redis deploy/certs/redis DNS:redis
 issue localhost "$TMP" DNS:localhost
+openssl verify -x509_strict -purpose sslserver -CAfile "$TMP/ca.crt" deploy/certs/db/server.crt deploy/certs/redis/server.crt "$TMP/server.crt"
 cp "$TMP/server.crt" deploy/certs/fullchain.pem
 cp "$TMP/server.key" deploy/certs/privkey.pem
 cp "$TMP/ca.crt" deploy/certs/ca/ca.crt
